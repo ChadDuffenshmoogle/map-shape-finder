@@ -1,7 +1,7 @@
 // Shares one search between several helpers (worker.js) and puts their answers together.
 // Every helper holds only some of the islands and lakes. To judge a whole view, each one reports
 // which parts of the drawn line its own shapes cover, and the answers are combined.
-function createTeam(workers, PARTS = 6) {
+function createTeam(workers, PARTS = 7) {
   const R = 6371, RAD = Math.PI / 180;
   let job = 0, ask = 0, state = null;
   const waiting = new Map();
@@ -22,7 +22,10 @@ function createTeam(workers, PARTS = 6) {
     }
     if (!state || m.id !== job) return;
     if (m.type === 'progress') { state.progress[i] = m.value; state.show(state.progress.reduce((a, b) => a + b, 0) / workers.length * .8); }
-    if (m.type === 'leader') state.leader(m.result);
+    if (m.type === 'leader') {
+      const c = m.result; state.leader(c);
+      if (c.row) state.poses.push([c.lat * RAD, c.lon * RAD, c.half, c.rot * RAD, c.sign]); // never lose a contender
+    }
     if (m.type === 'done') { state.poses.push(...m.poses); state.regions.push(...m.regions); state.finish(); }
     if (m.type === 'error') { state.failed++; state.finish(); }
   }
@@ -30,28 +33,12 @@ function createTeam(workers, PARTS = 6) {
   // Scores a list of views. A view is [lat, lon, half width in km, angle, 1 for land or -1 for water].
   async function judge(id, views) {
     const flat = new Float64Array(views.length * 5); views.forEach((v, i) => flat.set(v, i * 5));
-    const answers = await call({ type: 'judge', id, views: flat }), { bytes, cells, about } = answers[0];
-    if (!about) return [];
-    state.marks = about.marks;
-    const { soft, owner, inks, markOwner, markCount, weights } = about, n = weights.length;
-    return views.map((view, i) => {
-      const bits = new Uint8Array(bytes), hit = new Float64Array(n), both = new Float64Array(n), covered = new Float64Array(n);
-      for (let b = 0; b < bytes; b++) {
-        for (const a of answers) bits[b] |= a.bits[i * bytes + b];
-        for (let k = 0; k < 8; k++) if (bits[b] >> k & 1) hit[markOwner[b * 8 + k]]++;
-      }
-      for (let b = 0; b < cells; b++) {
-        let v = 0; for (const a of answers) v |= a.cover[i * cells + b];
-        for (let j = b * 8; v; j++, v >>= 1) if (v & 1) { covered[owner[j]]++; both[owner[j]] += soft[j]; }
-      }
-      // Each piece: the share of its line with a shore beside it, combined with the share of area in common.
-      let match = 0, outline = 0, area = 0;
-      for (let p = 0; p < n; p++) {
-        const o = hit[p] / (markCount[p] || 1), r = both[p] / (covered[p] + inks[p] - both[p] || 1);
-        match += weights[p] * Math.sqrt(o * r); outline += weights[p] * o; area += weights[p] * r;
-      }
-      return { view, bits, outline, area, match };
-    });
+    const answers = await call({ type: 'judge', id, views: flat }), { line, bits, cover } = answers[0];
+    if (!line) return [];
+    state.marks = line.marks;
+    for (const a of answers.slice(1)) { for (let i = 0; i < bits.length; i++) bits[i] |= a.bits[i]; for (let i = 0; i < cover.length; i++) cover[i] |= a.cover[i]; }
+    const bytes = bits.length / views.length, cells = cover.length / views.length;
+    return views.map((view, i) => ({ view, bits: bits.slice(i * bytes, (i + 1) * bytes), ...scoreView(line, bits, i * bytes, cover, i * cells) }));
   }
   function nudges([la, lo, h, r, s], m, rotate) {
     const d = m * h / R, all = [[la + d, lo, h, r, s], [la - d, lo, h, r, s], [la, lo + d / Math.cos(la), h, r, s], [la, lo - d / Math.cos(la), h, r, s], [la, lo, h * (1 + m), r, s], [la, lo, h / (1 + m), r, s]];
@@ -68,8 +55,8 @@ function createTeam(workers, PARTS = 6) {
     return keep;
   }
   // Turns the covered marks into a picture of which parts of the drawn line line up.
-  function covered(bits) {
-    const G = 256, ok = new Uint8Array(G * G), { grid, marks } = state;
+  function covered(bits, marks) {
+    const G = 256, ok = new Uint8Array(G * G), { grid } = state;
     for (let i = 0; i < grid.length; i++) {
       const x = i % G, y = i / G | 0;
       if (!((x < G - 1 && grid[i] !== grid[i + 1]) || (y < G - 1 && grid[i] !== grid[i + G]))) continue;
@@ -81,14 +68,15 @@ function createTeam(workers, PARTS = 6) {
   }
   const result = c => ({
     lat: c.view[0] / RAD, lon: ((c.view[1] / RAD + 540) % 360 + 360) % 360 - 180, half: c.view[2], rot: ((c.view[3] / RAD) % 360 + 360) % 360,
-    sign: c.view[4], match: c.match, outline: c.outline, area: c.area, ok: c.ok || covered(c.bits)
+    sign: c.view[4], match: c.match, outline: c.outline, area: c.area, ok: c.ok || covered(c.bits, state.marks)
   });
 
   // on: { progress(share), leader(result) }. Resolves to { results, failed } or null when a newer search took over.
   async function search(details, on) {
     const id = ++job; let best = 0;
     workers.forEach(w => w.postMessage({ type: 'stop' }));
-    const lead = r => { if (r.match > best) { best = r.match; on.leader(r); } };
+    const lead = r => { if (r.match > best) {
+      if (!r.ok) r.ok = covered(r.bits, r.marks); best = r.match; on.leader(r); } };
     const found = await new Promise(ok => {
       let left = workers.length;
       state = { grid: details.grid, progress: workers.map(() => 0), poses: [], regions: [], failed: 0, show: on.progress, leader: lead, finish() { if (!--left) ok(this); } };
@@ -101,7 +89,7 @@ function createTeam(workers, PARTS = 6) {
     if (found.poses.length) {
       list = (await judge(id, found.poses)).sort((a, b) => b.match - a.match);
       if (id !== job) return null;
-      list = distinct(list, details.several ? 150 : 50);
+      list = distinct(list, details.several ? 150 : 90);
       let move = details.several ? .06 : .02;
       const rounds = details.several ? 14 : 5;
       for (let r = 0; r < rounds; r++) {
