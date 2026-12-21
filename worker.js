@@ -79,20 +79,45 @@ const rest = () => new Promise(r => setTimeout(r, 0));
 async function search(job) {
   const { id } = job, say = v => postMessage({ type: 'progress', id, value: v });
   let all = [];
-  if (job.map === 'land') { say(0); await rest(); all = searchShapes(job, v => say(v * .2)); await rest(); }
+  if (job.map === 'land') { say(0); await rest();
+    all = distinct(searchShapes(job, v => say(v * .2)), 30, .7).map(({ line, ...c }) => {
+      const u = lineUp(job.grid, fillOutline(line, 256), 256);
+      // Drawings where white is the shape need no change: the line is the same.
+      return { ...c, ...u, rank: u.match };
+    });
+    await rest();
+  }
   if (id !== current) return;
   const minHalf = Math.max(job.map === 'land' ? 150 : 200, job.minHalf);
   if (job.maxHalf > minHalf * 1.2) {
     const regions = await searchRegions({ ...job, minHalf });
     if (!regions) return;
-    // Region scores ignore small outline errors, so they are marked down.
-    all = all.concat(regions.map(c => ({ ...c, rank: c.score - .45 })));
+    for (const c of regions) {
+      const u = lineUp(job.grid, readPlace(job.map, c, 256), 256);
+      if (u.used >= u.match - .1) all.push({ ...c, ...u, rank: u.match });
+    }
   }
   const results = distinct(all, 12, .7).filter(c => c.rank > 0).map(c => ({
     ...c, lat: c.lat / RAD, lon: ((c.lon / RAD + 540) % 360 + 360) % 360 - 180,
-    rot: ((c.rot / RAD) % 360 + 360) % 360, score: c.rank
+    rot: ((c.rot / RAD) % 360 + 360) % 360
   }));
   postMessage({ type: 'done', id, results });
+}
+
+// Reads a view of the map as a grid of 0 and 1.
+function readPlace(name, c, G) {
+  const { d, w, h } = maps[name][0], out = new Uint8Array(G * G), v = new Uint8Array(G * G);
+  const sl = Math.sin(c.lat), cl = Math.cos(c.lat), cr = Math.cos(c.rot), sr = Math.sin(c.rot), q = c.half / R;
+  let sum = 0;
+  for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+    const sx = ((i + .5) / G * 2 - 1) * q, sy = (1 - (j + .5) / G * 2) * q;
+    const e = sx * cr + sy * sr, n = sy * cr - sx * sr, z = Math.sqrt(1 - e * e - n * n);
+    const la = Math.asin(Math.min(1, Math.max(-1, z * sl + n * cl))), lo = c.lon + Math.atan2(e, z * cl - n * sl);
+    sum += v[j * G + i] = d[Math.min(h - 1, Math.max(0, Math.floor((.5 - la / Math.PI) * h))) * w + (Math.floor((lo / (2 * Math.PI) + 1.5) * w) & (w - 1))];
+  }
+  const cut = name === 'land' ? 127 : sum / v.length;
+  for (let i = 0; i < v.length; i++) out[i] = (v[i] > cut) === (c.sign > 0) ? 1 : 0;
+  return out;
 }
 
 async function searchRegions(job) {
