@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Earth shape finder</title>
+<meta name="claude:search" content="A tool that takes a black and white drawing or uploaded image and searches the whole Earth for the top-down view that looks most like it. It compares land with water, or light ground with dark ground, and shows ranked satellite views with coordinates and map links. Similar to a reverse image search for coastlines, or Land Lines for whole shapes.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#0b4a8f;--deep:#083a72;--ink:#fff;--soft:#d3e4f8;--hot:#ff7a5c}
+:root[data-theme=dark]{--bg:#07305f;--deep:#052447}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#07305f;--deep:#052447}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Overpass,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:clamp(18px,3vw,36px) max(16px,3vw)}
+h1{font-size:clamp(32px,5vw,46px);line-height:1.05;font-weight:800;margin:0 0 20px}
+h2{font-size:20px;line-height:1.2;margin:0 0 10px}
+p{margin:0;max-width:68ch}
+button,select,.file{font-family:inherit;font-size:16px;font-weight:600;line-height:1.2;min-height:44px;padding:10px 14px;border:0;border-radius:6px;background:var(--deep);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center}
+button[aria-pressed=true]{background:#fff;color:#083a72}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible,.file:focus-within{outline:3px solid var(--hot);outline-offset:2px}
+label{display:flex;align-items:center;gap:8px;min-height:44px}
+input[type=range]{accent-color:#fff;width:120px}input[type=checkbox]{accent-color:#fff;width:20px;height:20px}
+a{color:#fff;text-underline-offset:3px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Find a drawing on Earth</h1>
+<style>
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(14px,2.5vw,32px);align-items:start}
+.two canvas{display:block;width:100%;aspect-ratio:1;border-radius:4px}
+#pad{background:#fff;touch-action:none;cursor:crosshair}
+#pad.over{outline:4px dashed var(--hot)}
+.shot{position:relative;background:var(--deep);border-radius:4px}
+#status{position:absolute;inset:auto 0 0;padding:12px 14px;background:rgba(5,30,60,.88);font-weight:600}
+#bar{height:6px;background:rgba(255,255,255,.25);margin-top:8px}#bar i{display:block;height:100%;width:0;background:var(--hot)}
+.file input{position:absolute;opacity:0;width:1px;height:1px}
+@media(max-width:600px){.two{grid-template-columns:minmax(0,1fr)}}
+</style>
+<div class="two">
+  <section aria-label="Drawing">
+    <h2>Drawing</h2>
+    <canvas id="pad" width="512" height="512" aria-label="Drawing area. Draw in black on white, or drop an image here."></canvas>
+    <div class="row">
+      <button id="pen" aria-pressed="true">Draw</button>
+      <button id="rub" aria-pressed="false">Erase</button>
+      <button id="undo">Undo</button>
+      <button id="clear">Clear</button>
+      <button id="flip">Swap black and white</button>
+      <label class="file">Upload image<input id="file" type="file" accept="image/*"></label>
+    </div>
+    <div class="row">
+      <label>Brush <input id="brush" type="range" min="4" max="90" value="26"></label>
+      <label id="cutwrap" hidden>Darkness cutoff <input id="cut" type="range" min="1" max="254" value="128"></label>
+      <label>Start from <select id="preset"><option value="">Choose a shape</option></select></label>
+    </div>
+  </section>
+  <section aria-label="Closest view">
+    <h2 id="place">Closest view on Earth</h2>
+    <div class="shot">
+      <canvas id="view" width="720" height="720" role="img" aria-label="Top-down view of the matching place"></canvas>
+      <div id="status" role="status"><span id="msg">Loading the map</span><div id="bar"><i></i></div></div>
+    </div>
+    <div class="row">
+      <button id="photo" aria-pressed="true">Satellite</button>
+      <button id="plain" aria-pressed="false">Black and white</button>
+      <label><input id="outline" type="checkbox"> Show drawing outline</label>
+    </div>
+    <p id="facts" class="row"></p>
+    <div class="row" id="links" hidden>
+      <a id="gearth" target="_blank" rel="noopener">Open in Google Earth</a>
+      <a id="gmaps" target="_blank" rel="noopener">Open in Google Maps</a>
+      <button id="copy">Copy coordinates</button>
+    </div>
+  </section>
+</div>
+
+<style>
+.find{background:var(--deep);margin:24px calc(50% - 50vw) 0;padding:18px max(16px,calc(50vw - 604px))}
+.find .row{margin:0;gap:8px 20px}
+#go{background:var(--hot);color:#1d0a04;font-size:18px;padding:12px 22px}
+.find select{background:var(--bg)}
+#hits{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px;margin-top:12px}
+#hits button{display:block;padding:0 0 8px;background:none;text-align:left;font-size:14px;line-height:1.3}
+#hits canvas{display:block;width:100%;aspect-ratio:1;border-radius:4px;margin-bottom:6px}
+#hits [aria-pressed=true]{color:#fff}#hits [aria-pressed=true] canvas{outline:4px solid var(--hot)}
+small{display:block;font-size:14px;color:var(--soft);margin-top:24px;max-width:80ch}
+</style>
+<section class="find" aria-label="Search settings">
+  <div class="row">
+    <button id="go" disabled>Find on Earth</button>
+    <label>Compare <select id="mode"><option value="land">Land and water</option><option value="lum">Light and dark ground</option></select></label>
+    <label>Black means <select id="pol"></select></label>
+    <label>View width <select id="size"><option value="any">Any size</option><option value="xs">Under 10 km, less exact</option><option value="s">10 to 100 km</option><option value="m">100 to 600 km</option><option value="l">Over 600 km</option></select></label>
+    <label><input id="rot" type="checkbox" checked> Allow rotation</label>
+    <label><input id="fill" type="checkbox" checked> Fill closed outlines</label>
+    <label><input id="crop" type="checkbox" checked> Crop to the drawing</label>
+  </div>
+</section>
+<section style="margin-top:24px" aria-label="Other matches">
+  <h2>Best matches</h2>
+  <div id="hits"></div>
+</section>
+<small>Each search checks about 36,000 islands and lakes, then larger stretches of coast. The score combines overlap with how closely the outline follows the drawing, and 100 is identical. One solid shape works best. Outlines of small remote lakes can sit a few km off the real shore, so “Any size” starts at 20 km wide. <span id="imagery"></span> Wide views: NASA Blue Marble. Coastlines: GSHHG and Natural Earth. Place names: Natural Earth.</small>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id), RAD = Math.PI / 180, R = 6371;
+const pad = $('pad'), px = pad.getContext('2d', { willReadFrequently: true });
+const status = $('status'), msg = $('msg'), bar = document.querySelector('#bar i');
+let undo = [], gray = null, erasing = false, last = null;
+let hits = [], chosen = 0, plain = false, target = null, usedMap = 'land';
+let shapeRows = null;
+let job = 0, places = [], worker = null, saved = {};
+const data = {}, tiles = {};
+
+// ---------- Drawing ----------
+const white = () => { px.fillStyle = '#fff'; px.fillRect(0, 0, 512, 512); };
+const remember = () => { undo.push(px.getImageData(0, 0, 512, 512)); if (undo.length > 25) undo.shift(); };
+function spot(e) {
+  const b = pad.getBoundingClientRect();
+  return [(e.clientX - b.left) / b.width * 512, (e.clientY - b.top) / b.height * 512];
+}
+function stroke(a, b) {
+  px.strokeStyle = erasing ? '#fff' : '#000';
+  px.lineWidth = +$('brush').value; px.lineCap = px.lineJoin = 'round';
+  px.beginPath(); px.moveTo(...a); px.lineTo(b[0] + .01, b[1]); px.stroke();
+}
+function forgetImage() { gray = null; $('cutwrap').hidden = true; }
+pad.addEventListener('pointerdown', e => {
+  if (e.button) return;
+  remember(); forgetImage(); pad.setPointerCapture(e.pointerId); last = spot(e); stroke(last, last);
+});
+pad.addEventListener('pointermove', e => { if (last) { const p = spot(e); stroke(last, p); last = p; } });
+for (const n of ['pointerup', 'pointercancel']) pad.addEventListener(n, () => last = null);
+function tool(rub) { erasing = rub; $('pen').ariaPressed = String(!rub); $('rub').ariaPressed = String(rub); }
+$('pen').onclick = () => tool(false);
+$('rub').onclick = () => tool(true);
+$('undo').onclick = () => { const i = undo.pop(); if (i) { px.putImageData(i, 0, 0); forgetImage(); } };
+$('clear').onclick = () => { remember(); forgetImage(); white(); };
+$('flip').onclick = () => {
+  remember(); forgetImage();
+  const i = px.getImageData(0, 0, 512, 512), d = i.data;
+  for (let k = 0; k < d.length; k += 4) { d[k] = 255 - d[k]; d[k + 1] = 255 - d[k + 1]; d[k + 2] = 255 - d[k + 2]; }
+  px.putImageData(i, 0, 0);
+};
+
+// ---------- Uploaded image ----------
+function applyCutoff() {
+  const i = px.createImageData(512, 512), c = +$('cut').value;
+  for (let k = 0; k < gray.length; k++) {
+    i.data[k * 4] = i.data[k * 4 + 1] = i.data[k * 4 + 2] = gray[k] < c ? 0 : 255; i.data[k * 4 + 3] = 255;
+  }
+  px.putImageData(i, 0, 0);
+}
+// Finds the cutoff that best separates dark pixels from light ones.
+function bestCutoff(g) {
+  const h = new Array(256).fill(0); let sum = 0;
+  for (const v of g) { h[v]++; sum += v; }
+  let n = 0, s = 0, best = -1, a = 128, b = 128;
+  for (let i = 0; i < 255; i++) {
+    n += h[i]; s += i * h[i];
+    if (!n || n === g.length) continue;
+    const v = n * (g.length - n) * (s / n - (sum - s) / (g.length - n)) ** 2;
+    if (v > best) { best = v; a = b = i; } else if (v === best) b = i;
+  }
+  return Math.round((a + b) / 2) + 1;
+}
+async function openImage(file) {
+  if (!file) return;
+  try {
+    const url = URL.createObjectURL(file), im = new Image();
+    im.src = url; await im.decode();
+    remember(); white();
+    const w0 = im.naturalWidth || 512, h0 = im.naturalHeight || 512, k = 512 / Math.max(w0, h0);
+    px.drawImage(im, (512 - w0 * k) / 2, (512 - h0 * k) / 2, w0 * k, h0 * k);
+    URL.revokeObjectURL(url);
+    const d = px.getImageData(0, 0, 512, 512).data;
+    gray = new Uint8Array(512 * 512);
+    for (let i = 0; i < gray.length; i++) gray[i] = d[i * 4] * .3 + d[i * 4 + 1] * .59 + d[i * 4 + 2] * .11;
+    $('cut').value = Math.min(254, Math.max(1, bestCutoff(gray)));
+    $('cutwrap').hidden = false; $('fill').checked = false; $('crop').checked = false;
+    applyCutoff(); find();
+  } catch { say('That file could not be opened as an image. Try a PNG or JPEG.'); }
+}
+$('file').onchange = e => { openImage(e.target.files[0]); e.target.value = ''; };
+$('cut').oninput = () => gray && applyCutoff();
+$('cut').onchange = () => gray && find();
+pad.addEventListener('dragover', e => { e.preventDefault(); pad.classList.add('over'); });
+pad.addEventListener('dragleave', () => pad.classList.remove('over'));
+pad.addEventListener('drop', e => { e.preventDefault(); pad.classList.remove('over'); openImage(e.dataTransfer.files[0]); });
+addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/')); if (f) openImage(f); });
+
+// ---------- Ready-made shapes ----------
+const shapes = {
+  Heart: 'M256 440C120 330 70 260 70 185C70 120 118 80 170 80C210 80 242 104 256 140C270 104 302 80 342 80C394 80 442 120 442 185C442 260 392 330 256 440Z',
+  Star: 'M256 60L309 200L458 206L341 299L381 443L256 360L131 443L171 299L54 206L203 200Z',
+  Fish: 'M60 256C130 140 270 130 360 235L450 150L430 256L450 362L360 277C270 382 130 372 60 256Z',
+  Crescent: 'M330 70C200 70 110 150 110 256C110 362 200 442 330 442C250 400 215 330 215 256C215 182 250 112 330 70Z',
+  Boot: 'M190 60H320V290C380 310 440 330 440 400V440H190Z',
+  Circle: 'M256 96A160 160 0 1 1 255.9 96Z'
+};
+$('preset').insertAdjacentHTML('beforeend', Object.keys(shapes).map(n => `<option>${n}</option>`).join(''));
+function shape(n) { white(); px.fillStyle = '#000'; px.fill(new Path2D(shapes[n])); }
+$('preset').onchange = e => {
+  if (!shapes[e.target.value]) return;
+  remember(); forgetImage(); shape(e.target.value); $('crop').checked = true; find();
+};
+
+// ---------- Turning the drawing into a target ----------
+function makeTarget() {
+  const d = px.getImageData(0, 0, 512, 512).data, S = 512, b = new Uint8Array(S * S);
+  for (let i = 0; i < b.length; i++) b[i] = d[i * 4] < 128 ? 1 : 0;
+  if ($('fill').checked) {
+    const out = new Uint8Array(S * S), q = [];
+    const visit = i => { if (!b[i] && !out[i]) { out[i] = 1; q.push(i); } };
+    for (let i = 0; i < S; i++) { visit(i); visit((S - 1) * S + i); visit(i * S); visit(i * S + S - 1); }
+    while (q.length) {
+      const i = q.pop(), x = i % S;
+      if (x) visit(i - 1);
+      if (x < S - 1) visit(i + 1);
+      if (i >= S) visit(i - S);
+      if (i < S * (S - 1)) visit(i + S);
+    }
+    for (let i = 0; i < b.length; i++) if (!out[i]) b[i] = 1;
+  }
+  let x0 = S, y0 = S, x1 = -1, y1 = -1, n = 0;
+  for (let i = 0; i < b.length; i++) if (b[i]) {
+    const x = i % S, y = i / S | 0; n++;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  if (n < 40 || n > b.length - 40) return null;
+  let left = 0, top = 0, side = S;
+  if ($('crop').checked) {
+    side = Math.max(x1 - x0, y1 - y0, 20) * 1.3;
+    left = (x0 + x1 + 1 - side) / 2; top = (y0 + y1 + 1 - side) / 2;
+  }
+  const G = 256, grid = new Uint8Array(G * G), small = new Float32Array(64 * 64);
+  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+    const u = Math.floor(left + (x + .5) / G * side), v = Math.floor(top + (y + .5) / G * side);
+    const on = u >= 0 && v >= 0 && u < S && v < S ? b[v * S + u] : 0;
+    grid[y * G + x] = on; small[(y >> 2) * 64 + (x >> 2)] += on / 16;
+  }
+  return { grid, small };
+}
+
+// ---------- Loading map files ----------
+async function pixels(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(url);
+  const im = await createImageBitmap(await r.blob()), c = document.createElement('canvas');
+  c.width = im.width; c.height = im.height;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(im, 0, 0); im.close();
+  const out = g.getImageData(0, 0, c.width, c.height).data;
+  c.width = c.height = 0;
+  return out;
+}
+function say(text, amount) {
+  status.hidden = !text; msg.textContent = text || '';
+  $('bar').hidden = amount == null; bar.style.width = (amount || 0) * 100 + '%';
+}
+const loading = {};
+const loadMap = name => loading[name] ||= readMap(name).catch(e => { delete loading[name]; throw e; });
+async function readMap(name) {
+  let m;
+  if (name === 'land') {
+    say('Loading the island and lake outlines', 0);
+    const r = await fetch('shapes.json');
+    if (!r.ok) throw new Error('shapes');
+    shapeRows = await r.json();
+    worker.postMessage({ type: 'shapes', rows: shapeRows });
+    m = { w: 8192, h: 4096, d: new Uint8Array(8192 * 4096) };
+    for (let t = 0; t < 8; t++) {
+      const tx = t % 4, ty = t >> 2, p = await pixels(`tiles/land-${tx}-${ty}.png`);
+      for (let y = 0; y < 2048; y++) {
+        const o = (ty * 2048 + y) * 8192 + tx * 2048, i = y * 2048;
+        for (let x = 0; x < 2048; x++) m.d[o + x] = p[(i + x) * 4];
+      }
+      say('Loading the map', (t + 1) / 8);
+    }
+  } else {
+    say('Loading ground brightness');
+    const p = await pixels('tiles/brightness.jpg');
+    m = { w: 4096, h: 2048, d: new Uint8Array(4096 * 2048) };
+    for (let i = 0; i < m.d.length; i++) m.d[i] = p[i * 4];
+  }
+  data[name] = m;
+  worker.postMessage({ type: 'map', name, data: m.d, w: m.w, h: m.h });
+}
+const tile = k => tiles[k] ||= pixels(`tiles/photo-${k % 4}-${k >> 2}.jpg`).catch(e => { delete tiles[k]; throw e; });
+
+// ---------- Drawing a view from above ----------
+// Gives the map position (0 to 1 across, 0 to 1 down) for each point of the view.
+function viewer(m) {
+  const la = m.lat * RAD, sl = Math.sin(la), cl = Math.cos(la), cr = Math.cos(m.rot * RAD), sr = Math.sin(m.rot * RAD), q = m.half / R;
+  return (sx, sy, out) => {
+    sx *= q; sy *= q;
+    const e = sx * cr + sy * sr, n = sy * cr - sx * sr, z = Math.sqrt(1 - e * e - n * n);
+    out[0] = (((m.lon * RAD + Math.atan2(e, z * cl - n * sl)) / (2 * Math.PI) + 1.5) % 1 + 1) % 1;
+    out[1] = .5 - Math.asin(Math.min(1, Math.max(-1, z * sl + n * cl))) / Math.PI;
+  };
+}
+
+// ---------- Close views ----------
+const CLOSE = 150, EOX = 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/';
+const picture = url => new Promise((ok, no) => {
+  const i = new Image(), t = setTimeout(() => no(new Error('slow')), 15000);
+  i.onload = () => { clearTimeout(t); ok(i); }; i.onerror = () => { clearTimeout(t); no(new Error('blocked')); }; i.src = url;
+});
+// Live satellite pictures only load where the host page allows other websites.
+const live = picture(EOX + '0/0/0.jpg').then(() => true, () => false);
+live.then(on => $('imagery').innerHTML = on
+  ? 'Close views: <a href="https://s2maps.eu" target="_blank" rel="noopener">Sentinel-2 cloudless</a> by <a href="https://eox.at" target="_blank" rel="noopener">EOX IT Services GmbH</a> (contains modified Copernicus Sentinel data 2016 &amp; 2017).'
+  : 'Real close-up photos cannot load inside Claude, so close views here are drawn from coastline data. Google Earth shows the photo.');
+
+async function paintLive(canvas, m) {
+  const S = canvas.width, la = m.lat * RAD, km = 2 * m.half / S;
+  const z = Math.min(14, Math.max(1, Math.ceil(Math.log2(156.54303 * Math.cos(la) / km)))), n = 2 ** z;
+  const scale = 156.54303 * Math.cos(la) / n / km, cx = (m.lon + 180) / 360 * n, cy = (1 - Math.asinh(Math.tan(la)) / Math.PI) / 2 * n;
+  const reach = S * .7072 / scale / 256, jobs = [];
+  for (let y = Math.max(0, Math.floor(cy - reach)); y <= Math.min(n - 1, cy + reach); y++)
+    for (let x = Math.floor(cx - reach); x <= cx + reach; x++)
+      jobs.push(picture(`${EOX}${z}/${y}/${((x % n) + n) % n}.jpg`).then(im => ({ im, x, y }), () => null));
+  const got = (await Promise.all(jobs)).filter(Boolean);
+  if (!got.length) throw new Error('no imagery');
+  return () => {
+    const g = canvas.getContext('2d'); g.save(); g.fillStyle = '#0b2545'; g.fillRect(0, 0, S, S);
+    g.translate(S / 2, S / 2); g.rotate(-m.rot * RAD); g.scale(scale, scale);
+    g.filter = 'brightness(1.4)';
+    for (const t of got) g.drawImage(t.im, (t.x - cx) * 256, (t.y - cy) * 256, 256.6, 256.6);
+    g.restore();
+  };
+}
+
+const fine = {}; let fineIndex = null;
+function fineTile(k) {
+  return fine[k] ||= (async () => {
+    fineIndex ||= fetch('tiles/fine/index.json').then(r => r.json());
+    const list = await fineIndex;
+    if (!list.coast.includes(k)) return list.land.includes(k) ? 1 : 0;
+    const p = await pixels(`tiles/fine/${k}.png`), out = new Uint8Array(4096 * 4096);
+    for (let i = 0; i < out.length; i++) out[i] = p[i * 4] > 127 ? 1 : 0;
+    return out;
+  })().catch(e => { delete fine[k]; throw e; });
+}
+// Draws a crisp view from the 270 m coastline map and the matched outline.
+async function paintCoast(canvas, m, bw) {
+  const S = canvas.width, at = viewer(m), o = [0, 0], W = 147456, H = 73728, need = new Set(), got = {}, photo = {};
+  for (let y = 0; y <= 40; y++) for (let x = 0; x <= 40; x++) {
+    at((x / 20 - 1) * 1.02, (1 - y / 20) * 1.02, o);
+    need.add(`${Math.floor(o[0] * 36) % 36}-${Math.min(17, Math.floor(o[1] * 18))}`);
+  }
+  await Promise.all([...need].map(async k => got[k] = await fineTile(k)));
+  if (!bw) await Promise.all([...new Set([...need].flatMap(k => { const [c, r] = k.split('-').map(Number); return [Math.floor(c / 9) + (r > 8 ? 4 : 0)]; }))].map(async k => photo[k] = await tile(k)));
+  const land = (X, Y) => {
+    X = (X + W) % W; Y = Math.min(H - 1, Math.max(0, Y));
+    const t = got[`${X >> 12}-${Y >> 12}`];
+    return typeof t === 'object' ? t[(Y & 4095) * 4096 + (X & 4095)] : t || 0;
+  };
+  // The matched outline itself is more exact than the map, so small shapes use it directly.
+  let cover = null; const row = shapeRows && shapeRows[m.shape];
+  if (row && m.half < 15) {
+    const c = document.createElement('canvas'), g = c.getContext('2d'), raw = atob(row.p), a = row.a * RAD, b = m.lat * RAD, dl = (row.o - m.lon) * RAD;
+    const e0 = R * Math.cos(a) * Math.sin(dl), n0 = R * (Math.sin(a) * Math.cos(b) - Math.cos(a) * Math.sin(b) * Math.cos(dl)), cr = Math.cos(m.rot * RAD), sr = Math.sin(m.rot * RAD);
+    c.width = c.height = S; g.beginPath();
+    for (let k = 0; k < raw.length; k += 2) {
+      const e = e0 + (raw.charCodeAt(k) / 127.5 - 1) * row.h, n = n0 + (raw.charCodeAt(k + 1) / 127.5 - 1) * row.h;
+      g.lineTo((1 + (e * cr - n * sr) / m.half) * S / 2, (1 - (e * sr + n * cr) / m.half) * S / 2);
+    }
+    g.fill(); cover = g.getImageData(0, 0, S, S).data;
+  }
+  const g = canvas.getContext('2d'), img = g.createImageData(S, S), d = img.data;
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+    at((i + .5) / S * 2 - 1, 1 - (j + .5) / S * 2, o);
+    const x = o[0] * W - .5, y = o[1] * H - .5, X = Math.floor(x), Y = Math.floor(y), fx = x - X, fy = y - Y, k = (j * S + i) * 4;
+    let v = (land(X, Y) * (1 - fx) + land(X + 1, Y) * fx) * (1 - fy) + (land(X, Y + 1) * (1 - fx) + land(X + 1, Y + 1) * fx) * fy;
+    if (cover) { const c = cover[k + 3] / 255; if (row.c < .1) v = 0; else if (!row.k) v = 1 - v; v = Math.max(v > .5 ? 1 : 0, c); if (!row.k) v = 1 - v; }
+    else v = Math.min(1, Math.max(0, (v - .5) * Math.max(1, 2 * 270 / (2000 * m.half / S)) + .5));
+    let r, gr, b;
+    if (bw) r = gr = b = 255 * (m.sign > 0 ? 1 - v : v);
+    else {
+      const px8 = Math.floor(o[0] * 8192) & 8191, py8 = Math.min(4095, Math.floor(o[1] * 4096)), t = photo[(px8 >> 11) + (py8 >> 11) * 4], q = ((py8 & 2047) * 2048 + (px8 & 2047)) * 4;
+      let lr = 104, lg = 112, lb = 66;
+      if (t && t[q] + 8 > t[q + 2]) { lr = t[q] * .75 + 30; lg = t[q + 1] * .75 + 30; lb = t[q + 2] * .75 + 20; }
+      r = lr * v + 14 * (1 - v); gr = lg * v + 58 * (1 - v); b = lb * v + 104 * (1 - v);
+    }
+    d[k] = r; d[k + 1] = gr; d[k + 2] = b; d[k + 3] = 255;
+  }
+  return () => g.putImageData(img, 0, 0);
+}
+async function paint(canvas, m, bw, mapName) {
+  if (m.half < CLOSE && mapName === 'land') {
+    if (!bw && await live) try { return await paintLive(canvas, m); } catch {}
+    return paintCoast(canvas, m, bw);
+  }
+  const S = canvas.width, at = viewer(m), o = [0, 0], got = {};
+  if (!bw) {
+    const need = new Set();
+    for (let y = 0; y <= 40; y++) for (let x = 0; x <= 40; x++) {
+      at(x / 20 - 1, 1 - y / 20, o);
+      for (const dx of [-3, 3]) for (const dy of [-3, 3]) {
+        const X = (Math.floor(o[0] * 8192) + dx) & 8191, Y = Math.min(4095, Math.max(0, Math.floor(o[1] * 4096) + dy));
+        need.add((X >> 11) + (Y >> 11) * 4);
+      }
+    }
+    await Promise.all([...need].map(async k => got[k] = await tile(k)));
+  }
+  const g = canvas.getContext('2d'), img = g.createImageData(S, S), d = img.data, src = data[mapName];
+  const W = bw ? src.w : 8192, H = bw ? src.h : 4096;
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+    at((i + .5) / S * 2 - 1, 1 - (j + .5) / S * 2, o);
+    const x = o[0] * W - .5, y = Math.min(H - 1.001, Math.max(0, o[1] * H - .5));
+    const xf = Math.floor(x), y0 = y | 0, fx = x - xf, fy = y - y0, k = (j * S + i) * 4;
+    let r = 0, gr = 0, b = 0;
+    for (let c = 0; c < 4; c++) {
+      const X = (xf + (c & 1)) & (W - 1), Y = y0 + (c >> 1);
+      const f = (c & 1 ? fx : 1 - fx) * (c >> 1 ? fy : 1 - fy);
+      if (bw) r += src.d[Y * W + X] * f;
+      else {
+        const t = got[(X >> 11) + (Y >> 11) * 4];
+        if (!t) continue;
+        const p = ((Y & 2047) * 2048 + (X & 2047)) * 4;
+        r += t[p] * f; gr += t[p + 1] * f; b += t[p + 2] * f;
+      }
+    }
+    if (bw) { if (m.sign > 0) r = 255 - r; if (mapName === 'land') r = r > 127 ? 255 : 0; gr = b = r; }
+    d[k] = r; d[k + 1] = gr; d[k + 2] = b; d[k + 3] = 255;
+  }
+  return () => g.putImageData(img, 0, 0);
+}
+function drawOutline() {
+  const g = $('view').getContext('2d'), G = 256, s = 720 / G, t = target.grid;
+  g.beginPath();
+  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+    const v = t[y * G + x];
+    if (x < G - 1 && v !== t[y * G + x + 1]) { g.moveTo((x + 1) * s, y * s); g.lineTo((x + 1) * s, (y + 1) * s); }
+    if (y < G - 1 && v !== t[(y + 1) * G + x]) { g.moveTo(x * s, (y + 1) * s); g.lineTo((x + 1) * s, (y + 1) * s); }
+  }
+  g.strokeStyle = '#ff7a5c'; g.lineWidth = 3; g.lineCap = 'round'; g.stroke();
+}
+let painting = 0;
+async function showView() {
+  const m = hits[chosen]; if (!m) return;
+  const n = ++painting;
+  try {
+    const put = await paint($('view'), m, plain, usedMap);
+    if (n !== painting) return;
+    put(); if ($('outline').checked) drawOutline();
+  } catch { if (n === painting) say('The satellite image did not load. Reload the page to try again.'); }
+}
+
+// ---------- Results ----------
+function near(m) {
+  let best = null, low = 9;
+  for (const p of places) {
+    const c = Math.acos(Math.min(1, Math.sin(p.a * RAD) * Math.sin(m.lat * RAD) + Math.cos(p.a * RAD) * Math.cos(m.lat * RAD) * Math.cos((p.o - m.lon) * RAD)));
+    if (c < low) { low = c; best = p; }
+  }
+  if (!best) return 'Match';
+  return low * R < m.half * 1.4 ? `Around ${best.n}, ${best.c}` : `${(Math.round(low * R / 10) * 10).toLocaleString('en-US')} km from ${best.n}, ${best.c}`;
+}
+const coords = m => `${Math.abs(m.lat).toFixed(2)}° ${m.lat < 0 ? 'S' : 'N'}, ${Math.abs(m.lon).toFixed(2)}° ${m.lon < 0 ? 'W' : 'E'}`;
+const score = m => Math.round(m.score * 100);
+function choose(i) {
+  chosen = i; const m = hits[i];
+  [...$('hits').children].forEach((b, k) => b.setAttribute('aria-pressed', String(k === i)));
+  $('place').textContent = near(m);
+  const turn = Math.round(m.rot) % 360, wide = m.half < 50 ? (m.half * 2).toFixed(1) : (Math.round(m.half * 2 / 10) * 10).toLocaleString('en-US');
+  const black = usedMap === 'land' ? (m.sign > 0 ? 'land' : 'water') : (m.sign > 0 ? 'light ground' : 'dark ground');
+  $('facts').textContent = `Score ${score(m)} of 100${m.kind ? `, ${m.kind === 'lake' ? 'a lake or lagoon' : 'an island'}` : ''}. Centred at ${coords(m)}, ${wide} km wide, ${turn ? `with the top facing ${turn}° clockwise from north` : 'north up'}. Black is ${black}.`;
+  const at = `${m.lat.toFixed(4)},${m.lon.toFixed(4)}`;
+  $('gearth').href = `https://earth.google.com/web/@${at},0a,${Math.round(m.half * 3172)}d,35y,${turn}h,0t,0r`;
+  $('gmaps').href = `https://www.google.com/maps/@${at},${Math.round(m.half * 2000)}m/data=!3m1!1e3`;
+  $('links').hidden = false;
+  showView();
+}
+async function showHits() {
+  const box = $('hits'); box.textContent = '';
+  const mine = job;
+  hits.forEach((m, i) => {
+    const b = document.createElement('button'), c = document.createElement('canvas'), s = document.createElement('span');
+    c.width = c.height = 180; s.textContent = `${score(m)} · ${near(m)}`;
+    b.append(c, s); b.onclick = () => choose(i); box.append(b);
+  });
+  choose(0);
+  for (let i = 0; i < hits.length; i++) {
+    try { const put = await paint(box.children[i].firstChild, hits[i], false, usedMap); if (mine !== job) return; put(); } catch {}
+  }
+}
+
+// ---------- Searching ----------
+const ranges = { any: [10, 2400], xs: [.6, 5], s: [5, 50], m: [50, 300], l: [300, 2400] };
+async function find() {
+  const t = makeTarget();
+  if (!t) { say('The drawing needs both black and white areas.'); return; }
+  const id = ++job, name = $('mode').value;
+  worker.postMessage({ type: 'stop' });
+  try { await loadMap(name); } catch { say('The map did not load. Reload the page to try again.'); return; }
+  if (id !== job) return;
+  target = t; usedMap = name; hits = []; painting++;
+  $('hits').textContent = ''; $('links').hidden = true; $('facts').textContent = '';
+  $('place').textContent = 'Closest view on Earth';
+  $('view').getContext('2d').clearRect(0, 0, 720, 720);
+  const [minHalf, maxHalf] = ranges[$('size').value];
+  say('Searching the whole Earth', 0);
+  worker.postMessage({ type: 'search', id, map: name, target: t.small, grid: t.grid, polarity: +$('pol').value, rotate: $('rot').checked, minHalf, maxHalf });
+}
+function heard(e) {
+  const m = e.data; if (m.id !== job) return;
+  if (m.type === 'progress') say('Searching the whole Earth', m.value);
+  if (m.type === 'error') say('The search stopped with an error: ' + m.message);
+  if (m.type === 'done') {
+    hits = m.results;
+    if (hits.length) { say(''); showHits(); } else say('No match found. Try a bolder shape or a different size.');
+  }
+}
+function polarityChoices() {
+  const land = $('mode').value === 'land';
+  $('pol').innerHTML = land
+    ? '<option value="0">Land or water</option><option value="1">Land</option><option value="-1">Water</option>'
+    : '<option value="0">Dark or light</option><option value="-1">Dark ground</option><option value="1">Light ground</option>';
+}
+$('go').onclick = find;
+$('mode').onchange = polarityChoices;
+$('photo').onclick = () => { plain = false; $('photo').ariaPressed = 'true'; $('plain').ariaPressed = 'false'; showView(); };
+$('plain').onclick = () => { plain = true; $('plain').ariaPressed = 'true'; $('photo').ariaPressed = 'false'; showView(); };
+$('outline').onchange = showView;
+$('copy').onclick = async () => {
+  const m = hits[chosen]; let ok = true;
+  try { await navigator.clipboard.writeText(`${m.lat.toFixed(4)}, ${m.lon.toFixed(4)}`); } catch { ok = false; }
+  $('copy').textContent = ok ? 'Copied' : 'Copy was blocked'; setTimeout(() => $('copy').textContent = 'Copy coordinates', 1600);
+};
+
+// ---------- Start ----------
+const kept = ['brush', 'mode', 'pol', 'size', 'rot', 'fill', 'crop', 'outline'];
+async function start(old) {
+  saved = old || {};
+  white(); polarityChoices();
+  if (saved.set) for (const k of kept) {
+    const e = $(k), v = saved.set[k]; if (v == null) continue;
+    if (e.type === 'checkbox') e.checked = v; else e.value = v;
+    if (k === 'mode') polarityChoices();
+  }
+  shape('Heart');
+  if (saved.pad) try { const im = new Image(); im.src = saved.pad; await im.decode(); px.drawImage(im, 0, 0); } catch {}
+  try {
+    worker = new Worker('worker.js');
+    worker.onmessage = heard;
+    worker.onerror = () => say('The search could not start in this browser.');
+  } catch { say('The search could not start in this browser.'); return; }
+  fetch('places.json').then(r => r.json()).then(p => { places = p; if (hits.length) $('place').textContent = near(hits[chosen]); }).catch(() => {});
+  $('go').disabled = false;
+  find();
+}
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => ({ pad: pad.toDataURL(), set: Object.fromEntries(kept.map(k => [k, $(k).type === 'checkbox' ? $(k).checked : $(k).value])) }));
+if (hot?.ready) hot.ready(start); else start(hot?.data);
+}
+</script>
+</body>
+</html>
