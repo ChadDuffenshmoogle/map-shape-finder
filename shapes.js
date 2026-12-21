@@ -1,73 +1,90 @@
-// Compares the drawing with the outline of every island and lake in shapes.json.
+// Compares the drawing with the outlines of islands and lakes in shapes-0.json to shapes-5.json.
 // Loaded by worker.js.
-const POINTS = 72, SMALL = 32, REACH = 1.2, CLOSE_ENOUGH = .055;
-let catalogue = null;
+const POINTS = 144, REACH = 1.2, CLOSE_ENOUGH = .055;
+const catalogues = {}; // part number -> its outlines, once loaded
 
-// Turns the text list of outlines into numbers and a small black-and-white picture of each.
-function loadShapes(rows) {
-  const n = rows.length, xy = new Float32Array(n * POINTS * 2), info = new Float64Array(n * 6), bits = new Uint32Array(n * SMALL), full = new Uint16Array(n);
-  rows.forEach((s, i) => {
-    const raw = atob(s.p), o = i * POINTS * 2;
-    for (let k = 0; k < POINTS * 2; k++) xy[o + k] = raw.charCodeAt(k) / 127.5 - 1;
-    let a = 0, cx = 0, cy = 0;
-    for (let k = 0, j = POINTS - 1; k < POINTS; j = k++) {
-      const x0 = xy[o + j * 2], y0 = xy[o + j * 2 + 1], x1 = xy[o + k * 2], y1 = xy[o + k * 2 + 1], c = x0 * y1 - x1 * y0;
-      a += c; cx += (x0 + x1) * c; cy += (y0 + y1) * c;
+// Unpacks one part. The numbers are stored one kind after another to keep the file small.
+function unpackShapes(text) {
+  const raw = atob(text), b = new Uint8Array(raw.length);
+  for (let i = 0; i < b.length; i++) b[i] = raw.charCodeAt(i);
+  const n = new Uint32Array(b.buffer, 0, 1)[0];
+  const lat = new Int32Array(b.buffer, 4, n), lon = new Int32Array(b.buffer, 4 + 4 * n, n), half = new Float32Array(b.buffer, 4 + 8 * n, n);
+  const island = b.subarray(4 + 12 * n, 4 + 13 * n), count = b.subarray(4 + 13 * n, 4 + 14 * n), points = b.subarray(4 + 14 * n);
+  const start = new Uint32Array(n), area = new Float32Array(n), cx = new Float32Array(n), cy = new Float32Array(n), bits = new Uint32Array(n * 8), full = new Uint8Array(n);
+  for (let i = 0, at = 0; i < n; i++) {
+    start[i] = at;
+    let a = 0, x = 0, y = 0, x0 = points[at + count[i] * 2 - 2] / 127.5 - 1, y0 = points[at + count[i] * 2 - 1] / 127.5 - 1;
+    for (let k = 0; k < count[i]; k++) {
+      const x1 = points[at + k * 2] / 127.5 - 1, y1 = points[at + k * 2 + 1] / 127.5 - 1, c = x0 * y1 - x1 * y0;
+      a += c; x += (x0 + x1) * c; y += (y0 + y1) * c; x0 = x1; y0 = y1;
     }
     a /= 2; if (Math.abs(a) < 1e-4) a = 1e-4;
-    cx /= 6 * a; cy /= 6 * a; a = Math.abs(a);
-    const r = Math.sqrt(a) * REACH;
-    info.set([s.k, s.a, s.o, s.h, s.c, a], i * 6);
-    let count = 0;
-    for (let y = 0; y < SMALL; y++) {
-      const xs = crossings(xy, o, cy + (1 - (y + .5) / SMALL * 2) * r);
-      let word = 0;
-      for (let q = 0; q + 1 < xs.length; q += 2) {
-        const from = Math.max(0, Math.ceil(((xs[q] - cx) / r + 1) * SMALL / 2 - .5));
-        const to = Math.min(SMALL - 1, Math.floor(((xs[q + 1] - cx) / r + 1) * SMALL / 2 - .5));
-        for (let x = from; x <= to; x++) { word |= 1 << x; count++; }
-      }
-      bits[i * SMALL + y] = word;
-    }
-    full[i] = count;
-  });
-  catalogue = { n, xy, info, bits, full };
-}
-function crossings(xy, o, y) {
-  const xs = [];
-  for (let k = 0, j = POINTS - 1; k < POINTS; j = k++) {
-    const y0 = xy[o + j * 2 + 1], y1 = xy[o + k * 2 + 1];
-    if ((y0 > y) !== (y1 > y)) { const x0 = xy[o + j * 2]; xs.push(x0 + (y - y0) / (y1 - y0) * (xy[o + k * 2] - x0)); }
+    cx[i] = x / (6 * a); cy[i] = y / (6 * a); area[i] = Math.abs(a);
+    at += count[i] * 2;
   }
-  return xs.sort((a, b) => a - b);
+  const cat = { n, lat, lon, half, island, count, points, start, area, cx, cy, bits, full };
+  const small = new Uint32Array(16);
+  for (let i = 0; i < n; i++) {
+    full[i] = picture(cat, i, 16, small);
+    for (let y = 0; y < 16; y++) bits[i * 8 + (y >> 1)] |= small[y] << ((y & 1) * 16);
+  }
+  return cat;
+}
+// Where an outline crosses a horizontal line.
+function rowCrossings(cat, i, y) {
+  const { points, start, count } = cat, s = start[i], n = count[i], v = (y + 1) * 127.5, xs = [];
+  let px = points[s + n * 2 - 2], py = points[s + n * 2 - 1];
+  for (let k = 0; k < n; k++) {
+    const x = points[s + k * 2], q = points[s + k * 2 + 1];
+    if ((py > v) !== (q > v)) xs.push((px + (v - py) / (q - py) * (x - px)) / 127.5 - 1);
+    px = x; py = q;
+  }
+  return xs.length > 2 ? xs.sort((a, b) => a - b) : xs[0] > xs[1] ? [xs[1], xs[0]] : xs;
+}
+// A size x size black and white picture of an outline, one number per row.
+function picture(cat, i, size, out) {
+  const r = Math.sqrt(cat.area[i]) * REACH, cx = cat.cx[i], cy = cat.cy[i]; let count = 0;
+  for (let y = 0; y < size; y++) {
+    const xs = rowCrossings(cat, i, cy + (1 - (y + .5) / size * 2) * r); let word = 0;
+    for (let q = 0; q + 1 < xs.length; q += 2) {
+      const from = Math.max(0, Math.ceil(((xs[q] - cx) / r + 1) * size / 2 - .5)), to = Math.min(size - 1, Math.floor(((xs[q + 1] - cx) / r + 1) * size / 2 - .5));
+      for (let x = from; x <= to; x++) { word |= 1 << x; count++; }
+    }
+    out[y] = word;
+  }
+  return size === 16 ? Math.min(255, count) : count;
+}
+// Evenly spaced points along an outline.
+function evenPoints(cat, i, out) {
+  const { points, start, count } = cat, s = start[i], n = count[i], x = k => points[s + (k % n) * 2] / 127.5 - 1, y = k => points[s + (k % n) * 2 + 1] / 127.5 - 1;
+  let total = 0; for (let k = 0; k < n; k++) total += Math.hypot(x(k + 1) - x(k), y(k + 1) - y(k));
+  let k = 0, run = 0, len = Math.hypot(x(1) - x(0), y(1) - y(0));
+  for (let p = 0; p < POINTS; p++) {
+    const goal = p / POINTS * total;
+    while (run + len < goal && k < n - 1) { run += len; k++; len = Math.hypot(x(k + 1) - x(k), y(k + 1) - y(k)); }
+    const f = len ? Math.min(1, (goal - run) / len) : 0;
+    out[p * 2] = x(k) + (x(k + 1) - x(k)) * f; out[p * 2 + 1] = y(k) + (y(k + 1) - y(k)) * f;
+  }
 }
 function ones(v) {
   v -= (v >>> 1) & 0x55555555; v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
   return Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
 }
 
-// Is the drawing one closed shape? Tries black first, then white. Returns null if neither fits.
-function soleShape(grid, G) {
-  for (const ink of [1, 0]) {
-    let edge = 0;
-    for (let i = 0; i < G; i++) edge += (grid[i] === ink) + (grid[(G - 1) * G + i] === ink) + (grid[i * G] === ink) + (grid[i * G + G - 1] === ink);
-    if (edge > 4) continue;
-    const seen = new Uint8Array(G * G); let best = null, total = 0;
-    for (let s = 0; s < seen.length; s++) if (grid[s] === ink && !seen[s]) {
-      const q = [s]; seen[s] = 1;
-      for (let h = 0; h < q.length; h++) {
-        const i = q[h], x = i % G;
-        for (const j of [x ? i - 1 : i, x < G - 1 ? i + 1 : i, i - G, i + G])
-          if (j >= 0 && j < seen.length && grid[j] === ink && !seen[j]) { seen[j] = 1; q.push(j); }
-      }
-      total += q.length; if (!best || q.length > best.length) best = q;
+// The separate black pieces of the drawing, biggest first. Tiny ones are ignored.
+function piecesOf(grid, G) {
+  const seen = new Uint8Array(G * G), all = [];
+  for (let s = 0; s < seen.length; s++) if (grid[s] && !seen[s]) {
+    const q = [s]; seen[s] = 1;
+    for (let h = 0; h < q.length; h++) {
+      const i = q[h], x = i % G;
+      for (const j of [x ? i - 1 : i, x < G - 1 ? i + 1 : i, i - G, i + G])
+        if (j >= 0 && j < seen.length && grid[j] && !seen[j]) { seen[j] = 1; q.push(j); }
     }
-    if (best && best.length > 60 && best.length > total * .75) {
-      const t = new Uint8Array(G * G); for (const i of best) t[i] = 1;
-      return { t, ink };
-    }
+    all.push(q);
   }
-  return null;
+  all.sort((a, b) => b.length - a.length);
+  return all.filter(q => q.length > 60 && q.length > all[0].length * .06).map(q => { const t = new Uint8Array(G * G); for (const i of q) t[i] = 1; return t; });
 }
 // Distance from every pixel to the outline of the drawing, in pixels.
 function outlineDistance(t, G) {
@@ -84,16 +101,23 @@ function outlineDistance(t, G) {
 
 // Measures how much of the drawn line has a real shoreline next to it.
 // Both pictures are G x G grids of 0 and 1. ok marks the parts of the line that line up.
-function lineUp(drawn, place, G) {
-  let ink = 0; for (const v of drawn) ink += v;
-  const root = Math.sqrt(4 * Math.min(ink, G * G - ink) / (G * G)), limit = CLOSE_ENOUGH * root * G / 2;
-  const a = outlineDistance(drawn, G), b = outlineDistance(place, G), ok = new Uint8Array(G * G);
-  let line = 0, hit = 0, shore = 0, used = 0;
+// info comes from prepareLine. Every separate piece of the drawing is scored by itself.
+function lineUp(drawn, place, G, info) {
+  const b = outlineDistance(place, G), { dist: a, limit, owner, weights } = info, ok = new Uint8Array(G * G), n = weights.length;
+  const line = new Float64Array(n), hit = new Float64Array(n), both = new Float64Array(n), either = new Float64Array(n);
+  let shore = 0, used = 0;
   for (let i = 0; i < a.length; i++) {
-    if (!a[i]) { line++; if (b[i] <= limit) { hit++; ok[i] = 1; } }
+    const p = owner[Math.floor((i / G | 0) * CELLS / G) * CELLS + Math.floor(i % G * CELLS / G)];
+    if (!a[i]) { line[p]++; if (b[i] <= limit) { hit[p]++; ok[i] = 1; } }
     if (!b[i]) { shore++; if (a[i] <= limit) used++; }
+    both[p] += drawn[i] & place[i]; either[p] += drawn[i] | place[i];
   }
-  return { match: hit / (line || 1), used: used / (shore || 1), ok };
+  let match = 0, outline = 0, area = 0;
+  for (let p = 0; p < n; p++) {
+    const o = hit[p] / (line[p] || 1), r = both[p] / (either[p] || 1);
+    match += weights[p] * Math.sqrt(o * r); outline += weights[p] * o; area += weights[p] * r;
+  }
+  return { match, outline, area, used: used / (shore || 1), ok };
 }
 // Draws a matched outline into a grid of 0 and 1.
 function fillOutline({ x, y }, G) {
@@ -109,106 +133,262 @@ function fillOutline({ x, y }, G) {
   return g;
 }
 
-function searchShapes({ grid, polarity, rotate, minHalf, maxHalf }, progress) {
-  const G = 256, sole = soleShape(grid, G);
-  if (!sole || !catalogue) return [];
-  const { t, ink } = sole, dist = outlineDistance(t, G), { n, xy, info, bits, full } = catalogue;
+// Finds outlines that look like one piece (t) of the drawing.
+function searchShapes({ polarity, rotate, minHalf, maxHalf, several }, t, cat, progress, contender) {
+  const G = 256, ink = 1, dist = outlineDistance(t, G);
   let area = 0, mx = 0, my = 0;
   for (let i = 0; i < t.length; i++) if (t[i]) { area++; mx += i % G; my += i / G | 0; }
   mx = (mx / area + .5) / G * 2 - 1; my = 1 - (my / area + .5) / G * 2; area *= 4 / (G * G);
-  // Points along the drawn line, used to spot notches and corners that an outline misses.
+  // Points along the drawn line, used to measure how much of it lines up.
   const line = []; for (let i = 0; i < dist.length; i++) if (!dist[i]) line.push(i);
   const marks = []; for (let k = 0; k < 120; k++) marks.push(line[Math.floor(k * line.length / 120)]);
   const inside = (sx, sy) => { const x = (sx + 1) * G / 2 | 0, y = (1 - sy) * G / 2 | 0; return sx > -1 && sy > -1 && x < G && y < G ? t[y * G + x] : 0; };
+  const root = Math.sqrt(area);
 
-  // Rough pass: the drawing at 72 angles against every outline.
-  const turns = rotate ? 72 : 1, stamps = [], root = Math.sqrt(area);
-  for (let r = 0; r < turns; r++) {
-    const a = r / turns * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a), w = new Uint32Array(SMALL); let count = 0;
-    for (let y = 0; y < SMALL; y++) for (let x = 0; x < SMALL; x++) {
-      const e = ((x + .5) / SMALL * 2 - 1) * REACH * root, no = (1 - (y + .5) / SMALL * 2) * REACH * root;
-      if (inside(mx + e * c - no * s, my + e * s + no * c)) { w[y] |= 1 << x; count++; }
+  // The drawing turned to many angles, as small pictures.
+  function stampsAt(size, turns) {
+    const all = [];
+    for (let r = 0; r < turns; r++) {
+      const a = r / turns * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a), w = new Uint32Array(size); let count = 0;
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+        const e = ((x + .5) / size * 2 - 1) * REACH * root, no = (1 - (y + .5) / size * 2) * REACH * root;
+        if (inside(mx + e * c - no * s, my + e * s + no * c)) { w[y] |= 1 << x; count++; }
+      }
+      all.push({ a, w, count });
     }
-    stamps.push({ a, w, count });
+    return all;
   }
-  const list = [];
+  // First look: every outline as a 16 x 16 picture.
+  const rough = stampsAt(16, rotate ? 36 : 1), R16 = rough.length, packed = new Uint32Array(R16 * 8), counts = rough.map(p => p.count);
+  rough.forEach((p, r) => { for (let y = 0; y < 16; y++) packed[r * 8 + (y >> 1)] |= p.w[y] << ((y & 1) * 16); });
+  const { n, bits, full, half, island } = cat, scores = new Uint8Array(n), tally = new Uint32Array(256);
   for (let i = 0; i < n; i++) {
-    const kind = info[i * 6] ? 1 : -1, sign = ink ? kind : -kind;
-    if (polarity && sign !== polarity) continue;
-    const km = info[i * 6 + 3] * Math.sqrt(info[i * 6 + 5]) / root;
-    if (km < minHalf || km > maxHalf) continue;
-    let best = 0, turn = 0;
-    for (const p of stamps) {
-      let both = 0;
-      for (let y = 0; y < SMALL; y++) both += ones(bits[i * SMALL + y] & p.w[y]);
-      const s = both / (full[i] + p.count - both);
-      if (s > best) { best = s; turn = p.a; }
+    const kind = island[i] ? 1 : -1, sign = ink ? kind : -kind, km = half[i] * Math.sqrt(cat.area[i]) / root;
+    if ((polarity && sign !== polarity) || km < minHalf || km > maxHalf) continue;
+    let best = 0;
+    for (let r = 0; r < R16; r++) {
+      let both = 0; const at = r * 8, b = i * 8;
+      for (let y = 0; y < 8; y++) both += ones(bits[b + y] & packed[at + y]);
+      const s = both / (full[i] + counts[r] - both); if (s > best) best = s;
     }
-    list.push({ i, sign, turn, km, s: best - .15 * info[i * 6 + 4] });
+    tally[scores[i] = Math.max(1, best * 255)]++;
   }
-  list.sort((a, b) => b.s - a.s); list.length = Math.min(list.length, 500);
+  let floor = 255; for (let sum = 0; floor > 1 && sum + tally[floor] < 14000; floor--) sum += tally[floor];
 
-  // Close pass: slide, turn and resize each good one until the overlap stops growing.
-  const M = 64, out = [];
-  list.forEach((c, at) => {
-    const o = c.i * POINTS * 2, h = info[c.i * 6 + 3], a = info[c.i * 6 + 5], cell = 2 / M, pe = [], pn = [];
+  // Second look: the best few thousand as 32 x 32 pictures.
+  const fine = stampsAt(32, rotate ? 72 : 1), w = new Uint32Array(32), list = [];
+  for (let i = 0; i < n; i++) if (scores[i] >= floor && scores[i]) {
+    const size = picture(cat, i, 32, w); let best = 0, turn = 0;
+    for (const p of fine) {
+      let both = 0; for (let y = 0; y < 32; y++) both += ones(w[y] & p.w[y]);
+      const s = both / (size + p.count - both); if (s > best) { best = s; turn = p.a; }
+    }
+    const kind = island[i] ? 1 : -1;
+    list.push({ i, sign: ink ? kind : -kind, turn, s: best });
+  }
+  progress(.25);
+  list.sort((a, b) => b.s - a.s); list.length = Math.min(list.length, 3000);
+
+  const M = 24, cell = 2 / M, limit = CLOSE_ENOUGH * root;
+  // A pose p says where the view sits on the shape: centre e, n, half width H and angle r.
+  function climb(p, rate, move, stop, loops) {
+    rate(p);
+    for (let loop = 0; move > stop && loop < loops; loop++) {
+      const m = move * p.H; let best = p;
+      const tries = [{ e: p.e + m }, { e: p.e - m }, { n: p.n + m }, { n: p.n - m }, { H: p.H * (1 + move) }, { H: p.H / (1 + move) }];
+      if (rotate) tries.push({ r: p.r + move }, { r: p.r - move });
+      for (const f of tries) { const q = { ...p, ...f }; if (rate(q) > best.s) best = q; }
+      if (best === p) move /= 2; else p = best;
+    }
+    return p;
+  }
+  // Moves an outline into the drawing, in pixels.
+  const tx = new Float32Array(POINTS), ty = new Float32Array(POINTS);
+  function place(xy, p) {
+    const cr = Math.cos(p.r) / p.H, sr = Math.sin(p.r) / p.H;
+    for (let k = 0; k < POINTS; k++) {
+      const e = xy[k * 2] - p.e, m = xy[k * 2 + 1] - p.n;
+      tx[k] = (e * cr - m * sr + 1) * G / 2; ty[k] = (1 - e * sr - m * cr) * G / 2;
+    }
+  }
+  const markX = marks.map(i => i % G + 1), markY = marks.map(i => (i / G | 0) + 1), near2 = (limit * G / 2) ** 2;
+  // Share of the drawn line with the outline beside it, less a penalty for outline the drawing lacks.
+  function lines(o, p) {
+    place(o, p);
+    let hit = 0, used = 0;
+    for (let q = 0; q < markX.length; q++) {
+      const x = markX[q], y = markY[q];
+      for (let k = 0, j = POINTS - 1; k < POINTS; j = k++) {
+        const ux = tx[k] - tx[j], uy = ty[k] - ty[j], vx = x - tx[j], vy = y - ty[j];
+        const f = Math.min(1, Math.max(0, (vx * ux + vy * uy) / (ux * ux + uy * uy || 1)));
+        if ((vx - f * ux) ** 2 + (vy - f * uy) ** 2 <= near2) { hit++; break; }
+      }
+    }
+    for (let k = 0; k < POINTS; k++) {
+      const x = tx[k] | 0, y = ty[k] | 0;
+      if (x >= 0 && y >= 0 && x < G && y < G && dist[y * G + x] * 2 / G <= limit) used++;
+    }
+    p.match = hit / markX.length; p.used = used / POINTS;
+    return p.match - Math.max(0, p.match - .06 - p.used);
+  }
+
+  // Close pass: grow the overlap of every good candidate, then see how well its line fits.
+  let good = [];
+  for (let at = 0; at < list.length; at++) {
+    const c = list[at], pe = [], pn = [];
     for (let y = 0; y < M; y++) {
-      const v = 1 - (y + .5) * cell, xs = crossings(xy, o, v);
+      const v = 1 - (y + .5) * cell, xs = rowCrossings(cat, c.i, v);
       for (let q = 0; q + 1 < xs.length; q += 2)
         for (let x = Math.ceil((xs[q] + 1) / cell - .5); (x + .5) * cell - 1 <= xs[q + 1]; x++) { pe.push((x + .5) * cell - 1); pn.push(v); }
     }
-    const K = pe.length; if (K < 20) return;
-    let ce = 0, cn = 0; for (let k = 0; k < K; k++) { ce += pe[k]; cn += pn[k]; } ce /= K; cn /= K;
-    const own = K * cell * cell;
-    // p: centre of the view relative to the shape, half width of the view, angle
-    const H0 = Math.sqrt(own / area), c0 = Math.cos(c.turn), s0 = Math.sin(c.turn);
-    let p = { e: ce - (mx * c0 + my * s0) * H0, n: cn - (my * c0 - mx * s0) * H0, H: H0, r: c.turn };
-    const rate = q => {
+    const K = pe.length; if (K < 12) continue;
+    let ce = 0, cn = 0; for (let k = 0; k < K; k++) { ce += pe[k]; cn += pn[k]; }
+    ce /= K; cn /= K;
+    const own = K * cell * cell, H = Math.sqrt(own / area), c0 = Math.cos(c.turn), s0 = Math.sin(c.turn);
+    const overlap = q => {
       const cr = Math.cos(q.r) / q.H, sr = Math.sin(q.r) / q.H; let both = 0;
       for (let k = 0; k < K; k++) { const e = pe[k] - q.e, m = pn[k] - q.n; both += inside(e * cr - m * sr, e * sr + m * cr); }
-      both *= cell * cell; q.both = both;
+      both *= cell * cell;
       return q.s = both / (own + area * q.H * q.H - both);
     };
-    rate(p);
-    for (let move = .06, loop = 0; move > .008 && loop < 40; loop++) {
-      const m = move * p.H; let best = p;
-      for (const f of [{ e: p.e + m }, { e: p.e - m }, { n: p.n + m }, { n: p.n - m }, { H: p.H * (1 + move) }, { H: p.H / (1 + move) }, ...(rotate ? [{ r: p.r + move }, { r: p.r - move }] : [])]) {
-        const q = { ...p, ...f }; if (rate(q) > best.s) best = q;
-      }
-      if (best === p) move /= 2; else p = best;
-    }
-    // How far the outline strays from the drawn line, relative to the size of the shape.
-    const cr = Math.cos(p.r) / p.H, sr = Math.sin(p.r) / p.H, stray = [], tx = [], ty = [];
-    for (let k = 0; k < POINTS; k++) {
-      const e = xy[o + k * 2] - p.e, m = xy[o + k * 2 + 1] - p.n;
-      tx.push((e * cr - m * sr + 1) * G / 2); ty.push((1 - e * sr - m * cr) * G / 2);
-      const x = Math.min(G - 1, Math.max(0, (e * cr - m * sr + 1) * G / 2 | 0)), y = Math.min(G - 1, Math.max(0, (1 - e * sr - m * cr) * G / 2 | 0));
-      stray.push(dist[y * G + x] * 2 / G / root);
-    }
-    const missed = marks.map(i => {
-      const x = i % G + 1, y = (i / G | 0) + 1; let low = 1e9;
-      for (let k = 0, j = POINTS - 1; k < POINTS; j = k++) {
-        const ux = tx[k] - tx[j], uy = ty[k] - ty[j], f = Math.min(1, Math.max(0, ((x - tx[j]) * ux + (y - ty[j]) * uy) / (ux * ux + uy * uy || 1)));
-        low = Math.min(low, (x - tx[j] - f * ux) ** 2 + (y - ty[j] - f * uy) ** 2);
-      }
-      return Math.sqrt(low) * 2 / G / root;
-    });
-    // Share of the outline that lines up: within 5.5% of the drawing's size.
-    // Shapes with big extra parts the drawing lacks are left out.
-    const near = list => list.filter(v => v < CLOSE_ENOUGH).length / list.length;
-    const match = near(missed);
-    if (near(stray) < match - .12) return;
-    // Same similarity measure as the region search, counting nearby land or water as mistakes.
-    const F = 4 * p.H * p.H, A = own, T = area * p.H * p.H, extra = info[c.i * 6 + 4] * own;
-    const P = Math.min(F * .95, A + extra), phi = (p.both * F - P * T) / Math.sqrt(P * (F - P) * T * (F - T));
-    const lat = info[c.i * 6 + 1] * Math.PI / 180, lon = info[c.i * 6 + 2] * Math.PI / 180;
+    const p = climb({ e: ce - (mx * c0 + my * s0) * H, n: cn - (my * c0 - mx * s0) * H, H, r: c.turn }, overlap, .05, .012, 12);
+    const o = new Float32Array(POINTS * 2); evenPoints(cat, c.i, o);
+    good.push({ c, o, p, area: p.s, fit: lines(o, p) + p.s * .7 });
+    if (at % 400 === 0) progress(.25 + at / list.length * .35);
+  }
+  good.sort((a, b) => b.fit - a.fit);
+  const spot = (c, p) => {
+    const h = half[c.i], lat = cat.lat[c.i] / 1e5 * Math.PI / 180, lon = cat.lon[c.i] / 1e5 * Math.PI / 180;
     const e = p.e * h / 6371, m = p.n * h / 6371, z = Math.sqrt(1 - e * e - m * m);
+    return { lat: Math.asin(z * Math.sin(lat) + m * Math.cos(lat)), lon: lon + Math.atan2(e, z * Math.cos(lat) - m * Math.sin(lat)), half: p.H * h, rot: p.r, sign: c.sign };
+  };
+  // With several pieces, many fair fits are worth keeping: the other pieces decide.
+  const many = several ? good.slice(0, 1200).map(({ c, p }) => spot(c, p)) : [];
+  good = good.slice(0, several ? 40 : 200).reverse(); // least promising first, so the best so far climbs
+
+  // Final pass: nudge the best ones to line up as much of the drawn line as possible.
+  const out = [];
+  good.forEach(({ c, o, p, area: shared }, at) => {
+    p = climb(p, q => q.s = lines(o, q), .03, .006, 14);
+    lines(o, p);
+    if (p.used < p.match - .1) return;
+    place(o, p);
     out.push({
-      shape: c.i,
-      lat: Math.asin(z * Math.sin(lat) + m * Math.cos(lat)), lon: lon + Math.atan2(e, z * Math.cos(lat) - m * Math.sin(lat)),
-      half: p.H * h, rot: p.r, sign: c.sign, score: phi, line: { x: tx, y: ty }, rank: match + phi / 1000, kind: info[c.i * 6] ? 'island' : 'lake'
+      ...spot(c, p), row: { a: cat.lat[c.i] / 1e5, o: cat.lon[c.i] / 1e5, h: half[c.i], k: island[c.i], p: cat.points.slice(cat.start[c.i], cat.start[c.i] + cat.count[c.i] * 2) },
+      match: p.match, rank: p.match + shared * .8, line: { x: Array.from(tx), y: Array.from(ty) }
     });
-    if (at % 50 === 0) progress(at / list.length);
+    contender(out[out.length - 1]);
+    if (at % 25 === 0) progress(.6 + at / good.length * .4);
   });
-  return out.sort((a, b) => b.rank - a.rank);
+  return out.sort((a, b) => b.rank - a.rank).slice(0, 60).concat(many);
+}
+
+// ---------- Looking at whole views ----------
+const CELLS = 48;
+// Prepares the drawn line: evenly spread marks, and for every pixel the marks close to it.
+function prepareLine(grid, G) {
+  let ink = 0; for (const v of grid) ink += v;
+  const dist = outlineDistance(grid, G), line = [], limit = CLOSE_ENOUGH * Math.sqrt(4 * Math.min(ink, G * G - ink) / (G * G)) * G / 2;
+  for (let i = 0; i < dist.length; i++) if (!dist[i]) line.push(i);
+  const M = 240, marks = new Int32Array(M), near = new Map(), reach = Math.ceil(limit);
+  for (let k = 0; k < M; k++) {
+    const i = marks[k] = line[Math.floor(k * line.length / M)], x = i % G, y = i / G | 0;
+    for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
+      if (dx * dx + dy * dy > limit * limit || x + dx < 0 || y + dy < 0 || x + dx >= G || y + dy >= G) continue;
+      const j = i + dy * G + dx; if (!near.has(j)) near.set(j, []); near.get(j).push(k);
+    }
+  }
+  const lists = new Array(G * G); for (const [j, l] of near) lists[j] = l;
+  // The drawing as a coarse picture, to compare filled areas.
+  const soft = new Float32Array(CELLS * CELLS); let total = 0;
+  for (let i = 0; i < grid.length; i++) if (grid[i]) { soft[Math.floor((i / G | 0) * CELLS / G) * CELLS + Math.floor(i % G * CELLS / G)] += CELLS * CELLS / (G * G); total += CELLS * CELLS / (G * G); }
+  // Every coarse cell belongs to the nearest piece of the drawing. Small pieces get a fair say.
+  const pieces = piecesOf(grid, G), n = Math.max(1, pieces.length), owner = new Uint8Array(CELLS * CELLS), far = new Float32Array(CELLS * CELLS).fill(1e9);
+  pieces.forEach((t, p) => {
+    const mine = new Set(); for (let i = 0; i < t.length; i++) if (t[i]) mine.add(Math.floor((i / G | 0) * CELLS / G) * CELLS + Math.floor(i % G * CELLS / G));
+    for (const c of mine) { const x = c % CELLS, y = c / CELLS | 0; for (let j = 0; j < owner.length; j++) { const d = (j % CELLS - x) ** 2 + ((j / CELLS | 0) - y) ** 2; if (d < far[j]) { far[j] = d; owner[j] = p; } } }
+  });
+  const inks = new Float64Array(n), markOwner = new Uint8Array(M), markCount = new Float64Array(n);
+  for (let j = 0; j < soft.length; j++) inks[owner[j]] += soft[j];
+  for (let k = 0; k < M; k++) markCount[markOwner[k] = owner[Math.floor((marks[k] / G | 0) * CELLS / G) * CELLS + Math.floor(marks[k] % G * CELLS / G)]]++;
+  const sum = inks.reduce((a, v) => a + Math.sqrt(v), 0) || 1, weights = Array.from(inks, v => Math.sqrt(v) / sum);
+  return { G, M, marks, dist, limit, lists, length: line.length, soft, owner, inks, markOwner, markCount, weights };
+}
+// Sorts shapes into map squares by size and place, so the ones in a view are found quickly.
+const CLASSES = [1.2, 4, 16, 64, 256, 4000];
+function indexShapes(cat) {
+  cat.index = CLASSES.map(() => new Map());
+  for (let i = 0; i < cat.n; i++) {
+    const c = CLASSES.findIndex(m => cat.half[i] <= m), size = Math.min(60, CLASSES[c] * 2 / 111.2);
+    const key = Math.floor((cat.lat[i] / 1e5 + 90) / size) * 100000 + Math.floor((cat.lon[i] / 1e5 + 180) / size), m = cat.index[c];
+    if (m.has(key)) m.get(key).push(i); else m.set(key, [i]);
+  }
+}
+// Calls visit(shape number, matrix) for each shape in a view. The matrix turns outline points into view pixels.
+function shapesIn(cat, [lat, lon, half, rot], G, largest, visit) {
+  if (!cat.index) indexShapes(cat);
+  const D = 180 / Math.PI, la = lat * D, lo = ((lon * D + 540) % 360 + 360) % 360 - 180, sl = Math.sin(lat), cl = Math.cos(lat), cr = Math.cos(rot), sr = Math.sin(rot);
+  CLASSES.forEach((max, c) => {
+    if (max < half * .02 || (c && CLASSES[c - 1] > half * largest)) return;
+    const size = Math.min(60, max * 2 / 111.2), far = half * 1.4143 + Math.min(max, half * largest), dLat = far / 111.2, dLon = Math.min(180, dLat / Math.max(.02, Math.cos(Math.min(89, Math.abs(la) + dLat) / D)));
+    const y0 = Math.floor((la - dLat + 90) / size), y1 = Math.floor((la + dLat + 90) / size), x0 = Math.floor((lo - dLon + 180) / size), x1 = Math.floor((lo + dLon + 180) / size), wrap = Math.ceil(360 / size);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const l = cat.index[c].get(y * 100000 + (x % wrap + wrap) % wrap); if (!l) continue;
+      for (const i of l) {
+        const h = cat.half[i]; if (h > half * largest || h < half * .02) continue;
+        const a = cat.lat[i] / 1e5 / D, dl = cat.lon[i] / 1e5 / D - lon, sa = Math.sin(a), ca = Math.cos(a), cd = Math.cos(dl);
+        if (sa * sl + ca * cl * cd < .5) continue;
+        const e0 = 6371 * ca * Math.sin(dl), n0 = 6371 * (sa * cl - ca * sl * cd);
+        const sx = (e0 * cr - n0 * sr) / half, sy = (e0 * sr + n0 * cr) / half, q = h / half;
+        if (Math.abs(sx) > 1 + q * 1.42 || Math.abs(sy) > 1 + q * 1.42) continue;
+        const turn = Math.atan2(Math.sin(dl), Math.cos(dl)) * sl, cg = Math.cos(turn + rot), sg = Math.sin(turn + rot), f = q * G / 2;
+        visit(i, [(sx + 1) * G / 2, cg * f, -sg * f, (1 - sy) * G / 2, -sg * f, -cg * f]);
+      }
+    }
+  });
+}
+// Marks the coarse cells that lie inside an outline.
+const rowsX = Array.from({ length: CELLS }, () => []);
+function coverCells(points, s, n, m, cover, from, scale) {
+  let low = CELLS, high = -1, a = points[s + n * 2 - 2] / 127.5 - 1, b = points[s + n * 2 - 1] / 127.5 - 1, px = (m[0] + a * m[1] + b * m[2]) * scale, py = (m[3] + a * m[4] + b * m[5]) * scale;
+  for (let k = 0; k < n; k++) {
+    a = points[s + k * 2] / 127.5 - 1; b = points[s + k * 2 + 1] / 127.5 - 1;
+    const x = (m[0] + a * m[1] + b * m[2]) * scale, y = (m[3] + a * m[4] + b * m[5]) * scale;
+    const r0 = Math.max(0, Math.ceil(Math.min(y, py) - .5)), r1 = Math.min(CELLS - 1, Math.ceil(Math.max(y, py) - .5) - 1);
+    for (let r = r0; r <= r1; r++) rowsX[r].push(px + (r + .5 - py) / (y - py) * (x - px));
+    if (r1 >= r0) { low = Math.min(low, r0); high = Math.max(high, r1); }
+    px = x; py = y;
+  }
+  for (let r = low; r <= high; r++) {
+    const xs = rowsX[r]; if (!xs.length) continue;
+    xs.sort((p, q) => p - q);
+    for (let q = 0; q + 1 < xs.length; q += 2)
+      for (let c = Math.max(0, Math.ceil(xs[q] - .5)), e = Math.min(CELLS - 1, Math.floor(xs[q + 1] - .5)); c <= e; c++) { const j = r * CELLS + c; cover[from + (j >> 3)] |= 1 << (j & 7); }
+    xs.length = 0;
+  }
+}
+// Which marks of the drawn line have a shoreline beside them, and how much unrelated shoreline is in view.
+function judgeView(cat, view, line, bits, at, cover, from) {
+  const { G, dist, limit, lists } = line, { points, start, count, island } = cat, want = view[4] > 0 ? 1 : 0; let stray = 0;
+  shapesIn(cat, view, G, 3, (i, m) => {
+    const s = start[i], n = count[i], same = island[i] === want;
+    if (same) coverCells(points, s, n, m, cover, from, CELLS / G);
+    let a = points[s + n * 2 - 2] / 127.5 - 1, b = points[s + n * 2 - 1] / 127.5 - 1, px = m[0] + a * m[1] + b * m[2], py = m[3] + a * m[4] + b * m[5];
+    for (let k = 0; k < n; k++) {
+      a = points[s + k * 2] / 127.5 - 1; b = points[s + k * 2 + 1] / 127.5 - 1;
+      const x = m[0] + a * m[1] + b * m[2], y = m[3] + a * m[4] + b * m[5];
+      if (!((x < 0 && px < 0) || (y < 0 && py < 0) || (x > G && px > G) || (y > G && py > G))) {
+        const len = Math.hypot(x - px, y - py), steps = Math.max(1, Math.ceil(len / 2)), each = len / steps;
+        for (let q = 0; q < steps; q++) {
+          const u = Math.floor(px + (x - px) * (q + .5) / steps), v = Math.floor(py + (y - py) * (q + .5) / steps);
+          if (u < 0 || v < 0 || u >= G || v >= G) continue;
+          const j = v * G + u;
+          if (dist[j] > limit || !same) stray += each;
+          else { const l = lists[j]; if (l) for (const k2 of l) bits[at + (k2 >> 3)] |= 1 << (k2 & 7); }
+        }
+      }
+      px = x; py = y;
+    }
+  });
+  return stray / line.length;
 }
