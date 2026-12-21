@@ -1,6 +1,6 @@
 // Compares the drawing with the outline of every island and lake in shapes.json.
 // Loaded by worker.js.
-const POINTS = 72, SMALL = 32, REACH = 1.2;
+const POINTS = 72, SMALL = 32, REACH = 1.2, CLOSE_ENOUGH = .055;
 let catalogue = null;
 
 // Turns the text list of outlines into numbers and a small black-and-white picture of each.
@@ -80,6 +80,33 @@ function outlineDistance(t, G) {
   for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) { const i = y * G + x; low(i, x - 1, y, 1); low(i, x, y - 1, 1); low(i, x - 1, y - 1, D); low(i, x + 1, y - 1, D); }
   for (let y = G - 1; y >= 0; y--) for (let x = G - 1; x >= 0; x--) { const i = y * G + x; low(i, x + 1, y, 1); low(i, x, y + 1, 1); low(i, x + 1, y + 1, D); low(i, x - 1, y + 1, D); }
   return d;
+}
+
+// Measures how much of the drawn line has a real shoreline next to it.
+// Both pictures are G x G grids of 0 and 1. ok marks the parts of the line that line up.
+function lineUp(drawn, place, G) {
+  let ink = 0; for (const v of drawn) ink += v;
+  const root = Math.sqrt(4 * Math.min(ink, G * G - ink) / (G * G)), limit = CLOSE_ENOUGH * root * G / 2;
+  const a = outlineDistance(drawn, G), b = outlineDistance(place, G), ok = new Uint8Array(G * G);
+  let line = 0, hit = 0, shore = 0, used = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (!a[i]) { line++; if (b[i] <= limit) { hit++; ok[i] = 1; } }
+    if (!b[i]) { shore++; if (a[i] <= limit) used++; }
+  }
+  return { match: hit / (line || 1), used: used / (shore || 1), ok };
+}
+// Draws a matched outline into a grid of 0 and 1.
+function fillOutline({ x, y }, G) {
+  const g = new Uint8Array(G * G);
+  for (let r = 0; r < G; r++) {
+    const xs = [], v = r + .5;
+    for (let k = 0, j = x.length - 1; k < x.length; j = k++)
+      if ((y[j] > v) !== (y[k] > v)) xs.push(x[j] + (v - y[j]) / (y[k] - y[j]) * (x[k] - x[j]));
+    xs.sort((p, q) => p - q);
+    for (let q = 0; q + 1 < xs.length; q += 2)
+      for (let c = Math.max(0, Math.ceil(xs[q] - .5)); c < G && c + .5 <= xs[q + 1]; c++) g[r * G + c] = 1;
+  }
+  return g;
 }
 
 function searchShapes({ grid, polarity, rotate, minHalf, maxHalf }, progress) {
@@ -166,8 +193,11 @@ function searchShapes({ grid, polarity, rotate, minHalf, maxHalf }, progress) {
       }
       return Math.sqrt(low) * 2 / G / root;
     });
-    stray.sort((x, y) => x - y); missed.sort((x, y) => x - y);
-    const error = Math.max(stray[POINTS * .92 | 0], missed[110]);
+    // Share of the outline that lines up: within 5.5% of the drawing's size.
+    // Shapes with big extra parts the drawing lacks are left out.
+    const near = list => list.filter(v => v < CLOSE_ENOUGH).length / list.length;
+    const match = near(missed);
+    if (near(stray) < match - .12) return;
     // Same similarity measure as the region search, counting nearby land or water as mistakes.
     const F = 4 * p.H * p.H, A = own, T = area * p.H * p.H, extra = info[c.i * 6 + 4] * own;
     const P = Math.min(F * .95, A + extra), phi = (p.both * F - P * T) / Math.sqrt(P * (F - P) * T * (F - T));
@@ -176,7 +206,7 @@ function searchShapes({ grid, polarity, rotate, minHalf, maxHalf }, progress) {
     out.push({
       shape: c.i,
       lat: Math.asin(z * Math.sin(lat) + m * Math.cos(lat)), lon: lon + Math.atan2(e, z * Math.cos(lat) - m * Math.sin(lat)),
-      half: p.H * h, rot: p.r, sign: c.sign, score: phi, rank: phi - 2.2 * error, kind: info[c.i * 6] ? 'island' : 'lake'
+      half: p.H * h, rot: p.r, sign: c.sign, score: phi, line: { x: tx, y: ty }, rank: match + phi / 1000, kind: info[c.i * 6] ? 'island' : 'lake'
     });
     if (at % 50 === 0) progress(at / list.length);
   });
