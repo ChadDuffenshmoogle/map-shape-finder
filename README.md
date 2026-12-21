@@ -14,13 +14,15 @@ Draw or upload a black-and-white picture and find the place on Earth that looks 
 | `index.html` | The page: drawing, uploading and showing results |
 | `worker.js` | Runs the search and compares large stretches of coast |
 | `shapes.js` | Compares the drawing with single islands and lakes |
-| `shapes.json` | About 36,000 island and lake outlines |
+| `shapes.json` | About 8,300 island and lake outlines, with positions checked |
 | `places.json` | City names used to label results |
 | `tiles/` | Land, water and satellite map images |
 
 ## Limits
 
-- Small remote lakes can be a few kilometres off their real position.
+- The percentage is how much of the drawn line has a real shoreline right beside it (within 5.5% of the drawing's size).
+- Sharp shapes such as stars rarely exist in nature, so their best matches score low.
+- Some small islands can sit up to about 1 km off their real position.
 - It matches coastlines, islands, lakes and ground brightness, not roads or buildings.
 
 ## Credits
@@ -28,3 +30,4 @@ Draw or upload a black-and-white picture and find the place on Earth that looks 
 - Close satellite views: [Sentinel-2 cloudless](https://s2maps.eu) by [EOX IT Services GmbH](https://eox.at) (contains modified Copernicus Sentinel data 2016 & 2017), CC BY 4.0, loaded live
 - Wide satellite views: NASA Blue Marble, from [threejs-earth](https://github.com/franky-adl/threejs-earth)
 - Coastlines and lakes: GSHHG (LGPL), from [basemap-data-hires](https://pypi.org/project/basemap-data-hires/), and [Natural Earth](https://www.naturalearthdata.com) (public domain)
+- Position checks: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL), from [geo-maps](https://github.com/simonepri/geo-maps)
