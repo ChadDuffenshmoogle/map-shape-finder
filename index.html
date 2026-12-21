@@ -49,14 +49,15 @@ a{color:#fff;text-underline-offset:3px}
     <div class="row">
       <button id="pen" aria-pressed="true">Draw</button>
       <button id="rub" aria-pressed="false">Erase</button>
+      <button id="bucket" aria-pressed="false">Fill</button>
       <button id="undo">Undo</button>
       <button id="clear">Clear</button>
-      <button id="flip">Swap black and white</button>
       <label class="file">Upload image<input id="file" type="file" accept="image/*"></label>
     </div>
     <div class="row">
       <label>Brush <input id="brush" type="range" min="4" max="90" value="26"></label>
-      <label id="cutwrap" hidden>Darkness cutoff <input id="cut" type="range" min="1" max="254" value="128"></label>
+      <label class="pic" hidden>Picture detail <input id="detail" type="range" min="1" max="10" value="7"></label>
+      <label class="pic" hidden>Background cutoff <input id="cut" type="range" min="4" max="200" value="60"></label>
       <label>Start from <select id="preset"><option value="">Choose a shape</option></select></label>
     </div>
   </section>
@@ -69,7 +70,7 @@ a{color:#fff;text-underline-offset:3px}
     <div class="row">
       <button id="photo" aria-pressed="true">Satellite</button>
       <button id="plain" aria-pressed="false">Black and white</button>
-      <label><input id="outline" type="checkbox" checked> Show how the drawing lines up</label>
+      <label><input id="outline" type="checkbox" checked> Show the drawing on top</label>
     </div>
     <p id="facts" class="row"></p>
     <div class="row" id="links" hidden>
@@ -95,7 +96,7 @@ small{display:block;font-size:14px;color:var(--soft);margin-top:24px;max-width:8
   <div class="row">
     <button id="go" disabled>Find on Earth</button>
     <label>Compare <select id="mode"><option value="land">Land and water</option><option value="lum">Light and dark ground</option></select></label>
-    <label>Black means <select id="pol"></select></label>
+    <label>Shape can be <select id="pol"></select></label>
     <label>View width <select id="size"><option value="any">Any size</option><option value="xs">Under 10 km</option><option value="s">10 to 100 km</option><option value="m">100 to 600 km</option><option value="l">Over 600 km</option></select></label>
     <label><input id="rot" type="checkbox" checked> Allow rotation</label>
     <label><input id="fill" type="checkbox" checked> Fill closed outlines</label>
@@ -107,18 +108,20 @@ small{display:block;font-size:14px;color:var(--soft);margin-top:24px;max-width:8
   <p id="verdict" hidden></p>
   <div id="hits"></div>
 </section>
-<small>The percentage is how much of the drawn line has a real shoreline right beside it. Green parts line up and red parts miss. One solid shape works best. <span id="imagery"></span> Wide views: NASA Blue Marble. Coastlines: GSHHG, Natural Earth and © OpenStreetMap contributors. Place names: Natural Earth.</small>
+<small>The match combines two things: how much of the drawn line has a real shoreline beside it (green parts do, red parts do not), and how much of the area overlaps. Separate pieces each count. <span id="imagery"></span> Wide views: NASA Blue Marble. Coasts and islands: © OpenStreetMap contributors. Lakes: HydroLAKES (CC BY 4.0). Place names: Natural Earth.</small>
 </main>
 
+<script src="photo.js"></script>
+<script src="shapes.js"></script>
+<script src="team.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id), RAD = Math.PI / 180, R = 6371;
 const pad = $('pad'), px = pad.getContext('2d', { willReadFrequently: true });
 const status = $('status'), msg = $('msg'), bar = document.querySelector('#bar i');
-let undo = [], gray = null, erasing = false, last = null;
+let undo = [], photo = null, mode = 'pen', last = null;
 let hits = [], chosen = 0, plain = false, target = null, usedMap = 'land';
-let shapeRows = null;
-let job = 0, places = [], worker = null, saved = {};
+let job = 0, places = [], workers = [], team = null, saved = {};
 const data = {}, tiles = {};
 
 // ---------- Drawing ----------
@@ -129,49 +132,47 @@ function spot(e) {
   return [(e.clientX - b.left) / b.width * 512, (e.clientY - b.top) / b.height * 512];
 }
 function stroke(a, b) {
-  px.strokeStyle = erasing ? '#fff' : '#000';
+  px.strokeStyle = mode === 'rub' ? '#fff' : '#000';
   px.lineWidth = +$('brush').value; px.lineCap = px.lineJoin = 'round';
   px.beginPath(); px.moveTo(...a); px.lineTo(b[0] + .01, b[1]); px.stroke();
 }
-function forgetImage() { gray = null; $('cutwrap').hidden = true; }
+const showPhotoTools = on => document.querySelectorAll('.pic').forEach(e => e.hidden = !on);
+function forgetImage() { photo = null; showPhotoTools(false); }
 pad.addEventListener('pointerdown', e => {
   if (e.button) return;
-  remember(); forgetImage(); pad.setPointerCapture(e.pointerId); last = spot(e); stroke(last, last);
+  remember(); forgetImage();
+  if (mode === 'bucket') { pourAt(...spot(e)); return; }
+  pad.setPointerCapture(e.pointerId); last = spot(e); stroke(last, last);
 });
 pad.addEventListener('pointermove', e => { if (last) { const p = spot(e); stroke(last, p); last = p; } });
 for (const n of ['pointerup', 'pointercancel']) pad.addEventListener(n, () => last = null);
-function tool(rub) { erasing = rub; $('pen').ariaPressed = String(!rub); $('rub').ariaPressed = String(rub); }
-$('pen').onclick = () => tool(false);
-$('rub').onclick = () => tool(true);
-$('undo').onclick = () => { const i = undo.pop(); if (i) { px.putImageData(i, 0, 0); forgetImage(); } };
-$('clear').onclick = () => { remember(); forgetImage(); white(); };
-$('flip').onclick = () => {
-  remember(); forgetImage();
-  const i = px.getImageData(0, 0, 512, 512), d = i.data;
-  for (let k = 0; k < d.length; k += 4) { d[k] = 255 - d[k]; d[k + 1] = 255 - d[k + 1]; d[k + 2] = 255 - d[k + 2]; }
-  px.putImageData(i, 0, 0);
-};
-
-// ---------- Uploaded image ----------
-function applyCutoff() {
-  const i = px.createImageData(512, 512), c = +$('cut').value;
-  for (let k = 0; k < gray.length; k++) {
-    i.data[k * 4] = i.data[k * 4 + 1] = i.data[k * 4 + 2] = gray[k] < c ? 0 : 255; i.data[k * 4 + 3] = 255;
+function tool(name) { mode = name; for (const t of ['pen', 'rub', 'bucket']) $(t).setAttribute('aria-pressed', String(t === name)); }
+for (const t of ['pen', 'rub', 'bucket']) $(t).onclick = () => tool(t);
+// Fill bucket: flips the whole touching area under the pointer, white to black or black to white.
+function pourAt(x, y) {
+  x = Math.min(511, Math.max(0, x | 0)); y = Math.min(511, Math.max(0, y | 0));
+  const i = px.getImageData(0, 0, 512, 512), d = i.data, dark = k => d[k * 4] < 128, was = dark(y * 512 + x), paint = was ? 255 : 0;
+  const seen = new Uint8Array(512 * 512), q = [y * 512 + x]; seen[q[0]] = 1;
+  for (let h = 0; h < q.length; h++) {
+    const k = q[h], u = k % 512;
+    for (const j of [u ? k - 1 : k, u < 511 ? k + 1 : k, k - 512, k + 512])
+      if (j >= 0 && j < seen.length && !seen[j] && dark(j) === was) { seen[j] = 1; q.push(j); }
   }
+  // Also cover the soft grey rim, so no thin line is left behind.
+  for (const k of q) for (const j of [k, k % 512 ? k - 1 : k, k % 512 < 511 ? k + 1 : k, k - 512, k + 512])
+    if (j >= 0 && j < seen.length) d[j * 4] = d[j * 4 + 1] = d[j * 4 + 2] = paint;
   px.putImageData(i, 0, 0);
 }
-// Finds the cutoff that best separates dark pixels from light ones.
-function bestCutoff(g) {
-  const h = new Array(256).fill(0); let sum = 0;
-  for (const v of g) { h[v]++; sum += v; }
-  let n = 0, s = 0, best = -1, a = 128, b = 128;
-  for (let i = 0; i < 255; i++) {
-    n += h[i]; s += i * h[i];
-    if (!n || n === g.length) continue;
-    const v = n * (g.length - n) * (s / n - (sum - s) / (g.length - n)) ** 2;
-    if (v > best) { best = v; a = b = i; } else if (v === best) b = i;
-  }
-  return Math.round((a + b) / 2) + 1;
+$('undo').onclick = () => { const i = undo.pop(); if (i) { px.putImageData(i, 0, 0); forgetImage(); } };
+$('clear').onclick = () => { remember(); forgetImage(); white(); };
+
+// ---------- Uploaded image ----------
+// Shows the picture as one clean silhouette. auto picks the background cutoff.
+function applyPhoto(auto) {
+  const { mask, cut } = silhouette(photo.px, photo.box, +$('detail').value, auto ? 0 : +$('cut').value), i = px.createImageData(512, 512);
+  if (auto) $('cut').value = cut;
+  for (let k = 0; k < mask.length; k++) { i.data[k * 4] = i.data[k * 4 + 1] = i.data[k * 4 + 2] = mask[k] ? 0 : 255; i.data[k * 4 + 3] = 255; }
+  px.putImageData(i, 0, 0);
 }
 async function openImage(file) {
   if (!file) return;
@@ -179,20 +180,18 @@ async function openImage(file) {
     const url = URL.createObjectURL(file), im = new Image();
     im.src = url; await im.decode();
     remember(); white();
-    const w0 = im.naturalWidth || 512, h0 = im.naturalHeight || 512, k = 512 / Math.max(w0, h0);
-    px.drawImage(im, (512 - w0 * k) / 2, (512 - h0 * k) / 2, w0 * k, h0 * k);
+    const w0 = im.naturalWidth || 512, h0 = im.naturalHeight || 512, k = 512 / Math.max(w0, h0), w = Math.max(20, Math.round(w0 * k)), h = Math.max(20, Math.round(h0 * k)), l = (512 - w) >> 1, t = (512 - h) >> 1;
+    px.drawImage(im, l, t, w, h);
     URL.revokeObjectURL(url);
-    const d = px.getImageData(0, 0, 512, 512).data;
-    gray = new Uint8Array(512 * 512);
-    for (let i = 0; i < gray.length; i++) gray[i] = d[i * 4] * .3 + d[i * 4 + 1] * .59 + d[i * 4 + 2] * .11;
-    $('cut').value = Math.min(254, Math.max(1, bestCutoff(gray)));
-    $('cutwrap').hidden = false; $('fill').checked = false; $('crop').checked = false;
-    applyCutoff(); find();
+    photo = { px: px.getImageData(0, 0, 512, 512).data, box: [l, t, l + w, t + h] };
+    showPhotoTools(true); $('detail').value = 7; $('fill').checked = false; $('crop').checked = true;
+    applyPhoto(true); find();
   } catch { say('That file could not be opened as an image. Try a PNG or JPEG.'); }
 }
 $('file').onchange = e => { openImage(e.target.files[0]); e.target.value = ''; };
-$('cut').oninput = () => gray && applyCutoff();
-$('cut').onchange = () => gray && find();
+$('cut').oninput = () => photo && applyPhoto(false);
+$('detail').oninput = () => photo && applyPhoto(true);
+for (const k of ['cut', 'detail']) $(k).onchange = () => photo && find();
 pad.addEventListener('dragover', e => { e.preventDefault(); pad.classList.add('over'); });
 pad.addEventListener('dragleave', () => pad.classList.remove('over'));
 pad.addEventListener('drop', e => { e.preventDefault(); pad.classList.remove('over'); openImage(e.dataTransfer.files[0]); });
@@ -218,6 +217,10 @@ $('preset').onchange = e => {
 function makeTarget() {
   const d = px.getImageData(0, 0, 512, 512).data, S = 512, b = new Uint8Array(S * S);
   for (let i = 0; i < b.length; i++) b[i] = d[i * 4] < 128 ? 1 : 0;
+  // White on black is treated the same as black on white: the border shows which is the background.
+  let edge = 0;
+  for (let i = 0; i < S; i++) edge += b[i] + b[(S - 1) * S + i] + b[i * S] + b[i * S + S - 1];
+  if (edge > S * 2) for (let i = 0; i < b.length; i++) b[i] = 1 - b[i];
   if ($('fill').checked) {
     const out = new Uint8Array(S * S), q = [];
     const visit = i => { if (!b[i] && !out[i]) { out[i] = 1; q.push(i); } };
@@ -275,11 +278,6 @@ const loadMap = name => loading[name] ||= readMap(name).catch(e => { delete load
 async function readMap(name) {
   let m;
   if (name === 'land') {
-    say('Loading the island and lake outlines', 0);
-    const r = await fetch('shapes.json');
-    if (!r.ok) throw new Error('shapes');
-    shapeRows = await r.json();
-    worker.postMessage({ type: 'shapes', rows: shapeRows });
     m = { w: 8192, h: 4096, d: new Uint8Array(8192 * 4096) };
     for (let t = 0; t < 8; t++) {
       const tx = t % 4, ty = t >> 2, p = await pixels(`tiles/land-${tx}-${ty}.png`);
@@ -296,7 +294,7 @@ async function readMap(name) {
     for (let i = 0; i < m.d.length; i++) m.d[i] = p[i * 4];
   }
   data[name] = m;
-  worker.postMessage({ type: 'map', name, data: m.d, w: m.w, h: m.h });
+  workers[0].postMessage({ type: 'map', name, data: m.d, w: m.w, h: m.h });
 }
 const tile = k => tiles[k] ||= pixels(`tiles/photo-${k % 4}-${k >> 2}.jpg`).catch(e => { delete tiles[k]; throw e; });
 
@@ -357,6 +355,16 @@ function fineTile(k) {
     return out;
   })().catch(e => { delete fine[k]; throw e; });
 }
+// The outline that came with a contender, placed in its view (0 to 1 across and down).
+function rowShape(m) {
+  const { row } = m, a = row.a * RAD, b = m.lat * RAD, dl = (row.o - m.lon) * RAD, p = [];
+  const e0 = R * Math.cos(a) * Math.sin(dl), n0 = R * (Math.sin(a) * Math.cos(b) - Math.cos(a) * Math.sin(b) * Math.cos(dl)), cr = Math.cos(m.rot * RAD), sr = Math.sin(m.rot * RAD);
+  for (let k = 0; k < row.p.length; k += 2) {
+    const e = e0 + (row.p[k] / 127.5 - 1) * row.h, n = n0 + (row.p[k + 1] / 127.5 - 1) * row.h;
+    p.push((1 + (e * cr - n * sr) / m.half) / 2, (1 - (e * sr + n * cr) / m.half) / 2);
+  }
+  return { k: row.k, p };
+}
 // Draws a crisp view from the 270 m coastline map and the matched outline.
 async function paintCoast(canvas, m, bw) {
   const S = canvas.width, at = viewer(m), o = [0, 0], W = 147456, H = 73728, need = new Set(), got = {}, photo = {};
@@ -372,24 +380,24 @@ async function paintCoast(canvas, m, bw) {
     return typeof t === 'object' ? t[(Y & 4095) * 4096 + (X & 4095)] : t || 0;
   };
   // The matched outline itself is more exact than the map, so small shapes use it directly.
-  let cover = null; const row = shapeRows && shapeRows[m.shape];
-  if (row && m.half < 15) {
-    const c = document.createElement('canvas'), g = c.getContext('2d'), raw = atob(row.p), a = row.a * RAD, b = m.lat * RAD, dl = (row.o - m.lon) * RAD;
-    const e0 = R * Math.cos(a) * Math.sin(dl), n0 = R * (Math.sin(a) * Math.cos(b) - Math.cos(a) * Math.sin(b) * Math.cos(dl)), cr = Math.cos(m.rot * RAD), sr = Math.sin(m.rot * RAD);
-    c.width = c.height = S; g.beginPath();
-    for (let k = 0; k < raw.length; k += 2) {
-      const e = e0 + (raw.charCodeAt(k) / 127.5 - 1) * row.h, n = n0 + (raw.charCodeAt(k + 1) / 127.5 - 1) * row.h;
-      g.lineTo((1 + (e * cr - n * sr) / m.half) * S / 2, (1 - (e * sr + n * cr) / m.half) * S / 2);
-    }
-    g.fill(); cover = g.getImageData(0, 0, S, S).data;
+  // Exact outlines go on top of the coarser map. Red is land, blue is water, and a thin rim
+  // around each one hides the coarser map's blocky edge.
+  if (!m.scene && !m.row && team) m.scene = await team.scene(m).catch(() => null);
+  const shapes = m.scene || (m.row ? [rowShape(m)] : []); let cover = null;
+  if (shapes.length) {
+    const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = c.height = S; g.lineJoin = 'round';
+    const trace = p => { g.beginPath(); for (let k = 0; k < p.length; k += 2) g.lineTo(p[k] * S, p[k + 1] * S); g.closePath(); };
+    if (m.half < 40) { g.lineWidth = .5 * S / (2 * m.half); for (const s of shapes) { trace(s.p); g.strokeStyle = s.k ? '#00f' : '#f00'; g.stroke(); } }
+    for (const s of shapes) { trace(s.p); g.fillStyle = s.k ? '#f00' : '#00f'; g.fill(); }
+    cover = g.getImageData(0, 0, S, S).data;
   }
   const g = canvas.getContext('2d'), img = g.createImageData(S, S), d = img.data;
   for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
     at((i + .5) / S * 2 - 1, 1 - (j + .5) / S * 2, o);
     const x = o[0] * W - .5, y = o[1] * H - .5, X = Math.floor(x), Y = Math.floor(y), fx = x - X, fy = y - Y, k = (j * S + i) * 4;
     let v = (land(X, Y) * (1 - fx) + land(X + 1, Y) * fx) * (1 - fy) + (land(X, Y + 1) * (1 - fx) + land(X + 1, Y + 1) * fx) * fy;
-    if (cover) { const c = cover[k + 3] / 255; if (row.c < .1) v = 0; else if (!row.k) v = 1 - v; v = Math.max(v > .5 ? 1 : 0, c); if (!row.k) v = 1 - v; }
-    else v = Math.min(1, Math.max(0, (v - .5) * Math.max(1, 2 * 270 / (2000 * m.half / S)) + .5));
+    v = Math.min(1, Math.max(0, (v - .5) * Math.max(1, 2 * 270 / (2000 * m.half / S)) + .5));
+    if (cover) { const a = cover[k + 3] / 255; v = v * (1 - a) + cover[k] / 255 * a; }
     let r, gr, b;
     if (bw) r = gr = b = 255 * (m.sign > 0 ? 1 - v : v);
     else {
@@ -449,8 +457,8 @@ async function paint(canvas, m, bw, mapName) {
   return () => g.putImageData(img, 0, 0);
 }
 // Green where the shore follows the drawing, red where it does not.
-function drawOutline() {
-  const g = $('view').getContext('2d'), G = 256, s = 720 / G, t = target.grid, ok = hits[chosen].ok;
+function drawOutline(m) {
+  const g = $('view').getContext('2d'), G = 256, s = 720 / G, t = target.grid, ok = m.ok;
   g.lineCap = 'round';
   for (const [good, colour] of [[0, '#ff4d4d'], [1, '#5dff8f']]) {
     g.beginPath();
@@ -470,7 +478,7 @@ async function showView() {
   try {
     const put = await paint($('view'), m, plain, usedMap);
     if (n !== painting) return;
-    put(); if ($('outline').checked) drawOutline();
+    put(); if ($('outline').checked) drawOutline(m);
   } catch { if (n === painting) say('The satellite image did not load. Reload the page to try again.'); }
 }
 
@@ -485,14 +493,14 @@ function near(m) {
   return low * R < m.half * 1.4 ? `Around ${best.n}, ${best.c}` : `${(Math.round(low * R / 10) * 10).toLocaleString('en-US')} km from ${best.n}, ${best.c}`;
 }
 const coords = m => `${Math.abs(m.lat).toFixed(2)}° ${m.lat < 0 ? 'S' : 'N'}, ${Math.abs(m.lon).toFixed(2)}° ${m.lon < 0 ? 'W' : 'E'}`;
-const score = m => `${Math.round(m.match * 100)}% lines up`;
+const score = m => `${Math.round(m.match * 100)}% match`;
 function choose(i) {
   chosen = i; const m = hits[i];
   [...$('hits').children].forEach((b, k) => b.setAttribute('aria-pressed', String(k === i)));
   $('place').textContent = near(m);
   const turn = Math.round(m.rot) % 360, wide = m.half < 50 ? (m.half * 2).toFixed(1) : (Math.round(m.half * 2 / 10) * 10).toLocaleString('en-US');
   const black = usedMap === 'land' ? (m.sign > 0 ? 'land' : 'water') : (m.sign > 0 ? 'light ground' : 'dark ground');
-  $('facts').textContent = `${Math.round(m.match * 100)}% of the drawn line has a real shoreline beside it (green)${m.kind ? `, ${m.kind === 'lake' ? 'a lake or lagoon' : 'an island'}` : ''}. Centred at ${coords(m)}, ${wide} km wide, ${turn ? `with the top facing ${turn}° clockwise from north` : 'north up'}. Black is ${black}.`;
+  $('facts').textContent = `${Math.round(m.match * 100)}% match: ${Math.round(m.outline * 100)}% of the line has a shoreline beside it, and ${Math.round(m.area * 100)}% of the area overlaps. Centred at ${coords(m)}, ${wide} km wide, ${turn ? `with the top facing ${turn}° clockwise from north` : 'north up'}. The shape is ${black}.`;
   const at = `${m.lat.toFixed(4)},${m.lon.toFixed(4)}`;
   $('gearth').href = `https://earth.google.com/web/@${at},0a,${Math.round(m.half * 3172)}d,35y,${turn}h,0t,0r`;
   $('gmaps').href = `https://www.google.com/maps/@${at},${Math.round(m.half * 2000)}m/data=!3m1!1e3`;
@@ -508,40 +516,64 @@ async function showHits() {
     b.append(c, s); b.onclick = () => choose(i); box.append(b);
   });
   const top = hits[0].match;
-  $('verdict').hidden = top >= .75;
-  $('verdict').textContent = top < .75 ? 'No close match exists in the map data for this shape. These are the nearest ones.' : '';
+  $('verdict').hidden = top >= .65;
+  $('verdict').textContent = top < .65 ? 'No close match exists in the map data for this shape. These are the nearest ones.' : '';
   choose(0);
   for (let i = 0; i < hits.length; i++) {
     try { const put = await paint(box.children[i].firstChild, hits[i], false, usedMap); if (mine !== job) return; put(); } catch {}
   }
 }
 
+// ---------- Closest place so far, shown while the search runs ----------
+let leaders = [], showing = false, leadText = '', amount = 0;
+async function showLeaders() {
+  if (showing) return;
+  showing = true;
+  while (leaders.length) {
+    const m = leaders.shift(), n = ++painting;
+    let put = null;
+    try { put = await paint($('view'), m, plain, usedMap); } catch {}
+    if (n !== painting || !put) continue;
+    put(); if ($('outline').checked) drawOutline(m);
+    $('place').textContent = near(m);
+    leadText = `Closest so far: ${score(m)}`; say(leadText, amount);
+    await new Promise(r => setTimeout(r, 300)); // long enough to see each one
+  }
+  showing = false;
+}
+
 // ---------- Searching ----------
-const ranges = { any: [1.5, 2400], xs: [.6, 5], s: [5, 50], m: [50, 300], l: [300, 2400] };
+const ranges = { any: [.5, 2400], xs: [.5, 5], s: [5, 50], m: [50, 300], l: [300, 2400] };
 async function find() {
   const t = makeTarget();
   if (!t) { say('The drawing needs both black and white areas.'); return; }
   const id = ++job, name = $('mode').value;
-  worker.postMessage({ type: 'stop' });
   try { await loadMap(name); } catch { say('The map did not load. Reload the page to try again.'); return; }
   if (id !== job) return;
-  target = t; usedMap = name; hits = []; painting++;
+  target = t; usedMap = name; hits = []; leaders = []; leadText = ''; amount = 0; painting++;
   $('hits').textContent = ''; $('verdict').hidden = true; $('links').hidden = true; $('facts').textContent = '';
   $('place').textContent = 'Closest view on Earth';
   $('view').getContext('2d').clearRect(0, 0, 720, 720);
   const [minHalf, maxHalf] = ranges[$('size').value];
-  say('Searching the whole Earth', 0);
-  worker.postMessage({ type: 'search', id, map: name, target: t.small, grid: t.grid, polarity: +$('pol').value, rotate: $('rot').checked, minHalf, maxHalf });
+  let best = 0;
+  const text = () => leadText || (firstTime && name === 'land' ? FIRST : SEARCHING);
+  say(text(), 0);
+  const done = await team.search({
+    map: name, target: t.small, grid: t.grid, several: piecesOf(t.grid, 256).length > 1,
+    polarity: +$('pol').value, rotate: $('rot').checked, minHalf, maxHalf
+  }, {
+    progress(v) { if (id === job) { amount = v; say(text(), v); } },
+    leader(m) { if (id === job && m.match > best) { best = m.match; leaders.push(m); showLeaders(); } }
+  }).catch(() => ({ results: [], failed: 1 }));
+  if (!done || id !== job) return;
+  if (!done.failed) firstTime = false;
+  leaders = []; painting++; hits = done.results;
+  if (hits.length) { say(done.failed ? 'Part of the list did not load, so some places are missing. Press Find on Earth to try again.' : ''); showHits(); }
+  else say(done.failed ? 'The search did not finish. Press Find on Earth to try again.' : 'No match found. Try a bolder shape or a different size.');
 }
-function heard(e) {
-  const m = e.data; if (m.id !== job) return;
-  if (m.type === 'progress') say('Searching the whole Earth', m.value);
-  if (m.type === 'error') say('The search stopped with an error: ' + m.message);
-  if (m.type === 'done') {
-    hits = m.results;
-    if (hits.length) { say(''); showHits(); } else say('No match found. Try a bolder shape or a different size.');
-  }
-}
+const SEARCHING = 'Searching 630,000 islands and lakes';
+const FIRST = SEARCHING + '. The first search downloads about 80 MB, later ones are quicker.';
+let firstTime = true;
 function polarityChoices() {
   const land = $('mode').value === 'land';
   $('pol').innerHTML = land
@@ -572,9 +604,14 @@ async function start(old) {
   shape('Heart');
   if (saved.pad) try { const im = new Image(); im.src = saved.pad; await im.decode(); px.drawImage(im, 0, 0); } catch {}
   try {
-    worker = new Worker('worker.js');
-    worker.onmessage = heard;
-    worker.onerror = () => say('The search could not start in this browser.');
+    const many = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 1));
+    for (let i = 0; i < many; i++) {
+      const w = new Worker('worker.js');
+      w.onmessage = e => team.heard(i, e.data);
+      w.onerror = () => say('The search could not start in this browser.');
+      workers.push(w);
+    }
+    team = createTeam(workers);
   } catch { say('The search could not start in this browser.'); return; }
   fetch('places.json').then(r => r.json()).then(p => { places = p; if (hits.length) $('place').textContent = near(hits[chosen]); }).catch(() => {});
   $('go').disabled = false;
