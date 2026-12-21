@@ -88,10 +88,13 @@ async function search(job) {
     if (best && c.rank <= best.rank + .004) return;
     best = c; postMessage({ type: 'leader', id, result: finish(c) });
   };
+  const loaded = [];
   const offerShape = ({ line: outline, ...c }) => {
-    if (best && (c.rank - c.match) / 1.6 + c.match / 2 < best.rank - .04) return;
-    const u = lineUp(job.grid, fillOutline(outline, 256), 256, line);
-    offer({ ...c, ...u, rank: u.match });
+    const bits = new Uint8Array(MARKS), cover = new Uint8Array(3 * PLANE);
+    for (const cat of loaded) judgeView(cat, [c.lat, c.lon, c.half, c.rot, c.sign], line, bits, 0, cover, 0);
+    const u = scoreView(line, bits, 0, cover, 0);
+    offer({ ...c, ...u, bits, marks: line.marks, rank: u.match });
+    return u.match;
   };
   const offerRegion = c => {
     let sign = c.sign || job.polarity;
@@ -111,7 +114,7 @@ async function search(job) {
       if (!r.ok) throw new Error('part of the island and lake list did not load');
       return r.json();
     }).then(j => unpackShapes(j.data)).catch(err => { delete catalogues[part]; throw err; });
-    const cat = await catalogues[part];
+    const cat = await catalogues[part]; loaded.push(cat);
     await rest(); if (id !== current) return;
     // The biggest pieces of the drawing each get a turn as the starting point.
     const pieces = piecesOf(job.grid, 256).slice(0, 3);
@@ -303,6 +306,7 @@ async function searchRegions(job, contender, say) {
   return distinct(list, 12, .7).filter(c => c.score > 0);
 }
 
+const MARKS = 40, PLANE = CELLS * CELLS / 8;
 let line = null, lineFor = null;
 onmessage = e => {
   const m = e.data, fail = err => postMessage({ type: 'error', id: m.id, key: m.key, message: String(err && err.message || err) });
@@ -312,9 +316,9 @@ onmessage = e => {
   if (m.type === 'judge' || m.type === 'scene') (async () => {
     const mine = []; for (const c of Object.values(catalogues)) mine.push(await c);
     if (m.type === 'judge') {
-      const n = m.views.length / 5, bytes = 30, cells = CELLS * CELLS / 8, bits = new Uint8Array(n * bytes), cover = new Uint8Array(n * cells);
+      const n = m.views.length / 5, bytes = MARKS, cells = 3 * PLANE, bits = new Uint8Array(n * bytes), cover = new Uint8Array(n * cells);
       if (lineFor === m.id) for (let i = 0; i < n; i++) for (const c of mine) judgeView(c, m.views.subarray(i * 5, i * 5 + 5), line, bits, i * bytes, cover, i * cells);
-      postMessage({ key: m.key, bits, bytes, marks: 240, cover, cells, about: line && { marks: line.marks, soft: line.soft, owner: line.owner, inks: line.inks, markOwner: line.markOwner, markCount: line.markCount, weights: line.weights } });
+      postMessage({ key: m.key, bits, cover, line: line && { marks: line.marks, soft: line.soft, owner: line.owner, inks: line.inks, markOwner: line.markOwner, markCount: line.markCount, markWeight: line.markWeight, weights: line.weights, cellWeight: line.cellWeight } });
     } else {
       const shapes = [];
       for (const c of mine) shapesIn(c, m.view, 2, 3, (i, t) => {
@@ -323,7 +327,7 @@ onmessage = e => {
           const a = c.points[c.start[i] + k * 2] / 127.5 - 1, b = c.points[c.start[i] + k * 2 + 1] / 127.5 - 1;
           p[k * 2] = (t[0] + a * t[1] + b * t[2]) / 2; p[k * 2 + 1] = (t[3] + a * t[4] + b * t[5]) / 2;
         }
-        shapes.push({ k: c.island[i], h: c.half[i], p });
+        shapes.push({ k: c.island[i] ? 1 : 0, h: c.half[i], p });
       });
       postMessage({ key: m.key, shapes });
     }
