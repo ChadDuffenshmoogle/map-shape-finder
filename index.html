@@ -108,7 +108,7 @@ small{display:block;font-size:14px;color:var(--soft);margin-top:24px;max-width:8
   <p id="verdict" hidden></p>
   <div id="hits"></div>
 </section>
-<small>The match combines two things: how much of the drawn line has a real shoreline beside it (green parts do, red parts do not), and how much of the area overlaps. Separate pieces each count. <span id="imagery"></span> Wide views: NASA Blue Marble. Coasts and islands: © OpenStreetMap contributors. Lakes: HydroLAKES (CC BY 4.0). Place names: Natural Earth.</small>
+<small>The match combines two things: how much of the drawn line has a real shoreline beside it (green parts do, red parts do not), and how much of the area overlaps. Points, notches, tips and holes count for more than plain edges, and separate pieces each count. <span id="imagery"></span> Wide views: NASA Blue Marble. Coasts and islands: © OpenStreetMap contributors. Lakes: HydroLAKES (CC BY 4.0). Place names: Natural Earth.</small>
 </main>
 
 <script src="photo.js"></script>
@@ -500,7 +500,7 @@ function choose(i) {
   $('place').textContent = near(m);
   const turn = Math.round(m.rot) % 360, wide = m.half < 50 ? (m.half * 2).toFixed(1) : (Math.round(m.half * 2 / 10) * 10).toLocaleString('en-US');
   const black = usedMap === 'land' ? (m.sign > 0 ? 'land' : 'water') : (m.sign > 0 ? 'light ground' : 'dark ground');
-  $('facts').textContent = `${Math.round(m.match * 100)}% match: ${Math.round(m.outline * 100)}% of the line has a shoreline beside it, and ${Math.round(m.area * 100)}% of the area overlaps. Centred at ${coords(m)}, ${wide} km wide, ${turn ? `with the top facing ${turn}° clockwise from north` : 'north up'}. The shape is ${black}.`;
+  $('facts').textContent = `${Math.round(m.match * 100)}% match: ${Math.round(m.outline * 100)}% of the line lines up, counting points and notches extra, and ${Math.round(m.area * 100)}% of the area overlaps. Centred at ${coords(m)}, ${wide} km wide, ${turn ? `with the top facing ${turn}° clockwise from north` : 'north up'}. The shape is ${black}.`;
   const at = `${m.lat.toFixed(4)},${m.lon.toFixed(4)}`;
   $('gearth').href = `https://earth.google.com/web/@${at},0a,${Math.round(m.half * 3172)}d,35y,${turn}h,0t,0r`;
   $('gmaps').href = `https://www.google.com/maps/@${at},${Math.round(m.half * 2000)}m/data=!3m1!1e3`;
@@ -516,8 +516,8 @@ async function showHits() {
     b.append(c, s); b.onclick = () => choose(i); box.append(b);
   });
   const top = hits[0].match;
-  $('verdict').hidden = top >= .65;
-  $('verdict').textContent = top < .65 ? 'No close match exists in the map data for this shape. These are the nearest ones.' : '';
+  $('verdict').hidden = top >= .6;
+  $('verdict').textContent = top < .6 ? 'No close match exists in the map data for this shape. These are the nearest ones.' : '';
   choose(0);
   for (let i = 0; i < hits.length; i++) {
     try { const put = await paint(box.children[i].firstChild, hits[i], false, usedMap); if (mine !== job) return; put(); } catch {}
@@ -571,8 +571,8 @@ async function find() {
   if (hits.length) { say(done.failed ? 'Part of the list did not load, so some places are missing. Press Find on Earth to try again.' : ''); showHits(); }
   else say(done.failed ? 'The search did not finish. Press Find on Earth to try again.' : 'No match found. Try a bolder shape or a different size.');
 }
-const SEARCHING = 'Searching 630,000 islands and lakes';
-const FIRST = SEARCHING + '. The first search downloads about 80 MB, later ones are quicker.';
+const SEARCHING = 'Searching 700,000 islands and lakes';
+const FIRST = SEARCHING + '. The first search downloads about 90 MB, later ones are quicker.';
 let firstTime = true;
 function polarityChoices() {
   const land = $('mode').value === 'land';
