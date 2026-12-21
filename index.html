@@ -69,7 +69,7 @@ a{color:#fff;text-underline-offset:3px}
     <div class="row">
       <button id="photo" aria-pressed="true">Satellite</button>
       <button id="plain" aria-pressed="false">Black and white</button>
-      <label><input id="outline" type="checkbox"> Show drawing outline</label>
+      <label><input id="outline" type="checkbox" checked> Show how the drawing lines up</label>
     </div>
     <p id="facts" class="row"></p>
     <div class="row" id="links" hidden>
@@ -96,7 +96,7 @@ small{display:block;font-size:14px;color:var(--soft);margin-top:24px;max-width:8
     <button id="go" disabled>Find on Earth</button>
     <label>Compare <select id="mode"><option value="land">Land and water</option><option value="lum">Light and dark ground</option></select></label>
     <label>Black means <select id="pol"></select></label>
-    <label>View width <select id="size"><option value="any">Any size</option><option value="xs">Under 10 km, less exact</option><option value="s">10 to 100 km</option><option value="m">100 to 600 km</option><option value="l">Over 600 km</option></select></label>
+    <label>View width <select id="size"><option value="any">Any size</option><option value="xs">Under 10 km</option><option value="s">10 to 100 km</option><option value="m">100 to 600 km</option><option value="l">Over 600 km</option></select></label>
     <label><input id="rot" type="checkbox" checked> Allow rotation</label>
     <label><input id="fill" type="checkbox" checked> Fill closed outlines</label>
     <label><input id="crop" type="checkbox" checked> Crop to the drawing</label>
@@ -104,9 +104,10 @@ small{display:block;font-size:14px;color:var(--soft);margin-top:24px;max-width:8
 </section>
 <section style="margin-top:24px" aria-label="Other matches">
   <h2>Best matches</h2>
+  <p id="verdict" hidden></p>
   <div id="hits"></div>
 </section>
-<small>Each search checks about 36,000 islands and lakes, then larger stretches of coast. The score combines overlap with how closely the outline follows the drawing, and 100 is identical. One solid shape works best. Outlines of small remote lakes can sit a few km off the real shore, so “Any size” starts at 20 km wide. <span id="imagery"></span> Wide views: NASA Blue Marble. Coastlines: GSHHG and Natural Earth. Place names: Natural Earth.</small>
+<small>The percentage is how much of the drawn line has a real shoreline right beside it. Green parts line up and red parts miss. One solid shape works best. <span id="imagery"></span> Wide views: NASA Blue Marble. Coastlines: GSHHG, Natural Earth and © OpenStreetMap contributors. Place names: Natural Earth.</small>
 </main>
 
 <script>
@@ -392,9 +393,15 @@ async function paintCoast(canvas, m, bw) {
     let r, gr, b;
     if (bw) r = gr = b = 255 * (m.sign > 0 ? 1 - v : v);
     else {
-      const px8 = Math.floor(o[0] * 8192) & 8191, py8 = Math.min(4095, Math.floor(o[1] * 4096)), t = photo[(px8 >> 11) + (py8 >> 11) * 4], q = ((py8 & 2047) * 2048 + (px8 & 2047)) * 4;
-      let lr = 104, lg = 112, lb = 66;
-      if (t && t[q] + 8 > t[q + 2]) { lr = t[q] * .75 + 30; lg = t[q + 1] * .75 + 30; lb = t[q + 2] * .75 + 20; }
+      const ux = o[0] * 8192 - .5, uy = o[1] * 4096 - .5, u0 = Math.floor(ux), v0 = Math.floor(uy), a = ux - u0, c = uy - v0;
+      let lr = 0, lg = 0, lb = 0, sum = 0;
+      for (let z = 0; z < 4; z++) {
+        const xx = (u0 + (z & 1)) & 8191, yy = Math.min(4095, Math.max(0, v0 + (z >> 1))), t = photo[(xx >> 11) + (yy >> 11) * 4];
+        const q = ((yy & 2047) * 2048 + (xx & 2047)) * 4, f = (z & 1 ? a : 1 - a) * (z >> 1 ? c : 1 - c);
+        if (t && t[q] + 8 > t[q + 2]) { lr += t[q] * f; lg += t[q + 1] * f; lb += t[q + 2] * f; sum += f; }
+        else { lr += 90 * f; lg += 104 * f; lb += 58 * f; sum += f; }
+      }
+      lr = lr * .75 + 30; lg = lg * .75 + 30; lb = lb * .75 + 20;
       r = lr * v + 14 * (1 - v); gr = lg * v + 58 * (1 - v); b = lb * v + 104 * (1 - v);
     }
     d[k] = r; d[k + 1] = gr; d[k + 2] = b; d[k + 3] = 255;
@@ -441,15 +448,20 @@ async function paint(canvas, m, bw, mapName) {
   }
   return () => g.putImageData(img, 0, 0);
 }
+// Green where the shore follows the drawing, red where it does not.
 function drawOutline() {
-  const g = $('view').getContext('2d'), G = 256, s = 720 / G, t = target.grid;
-  g.beginPath();
-  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
-    const v = t[y * G + x];
-    if (x < G - 1 && v !== t[y * G + x + 1]) { g.moveTo((x + 1) * s, y * s); g.lineTo((x + 1) * s, (y + 1) * s); }
-    if (y < G - 1 && v !== t[(y + 1) * G + x]) { g.moveTo(x * s, (y + 1) * s); g.lineTo((x + 1) * s, (y + 1) * s); }
+  const g = $('view').getContext('2d'), G = 256, s = 720 / G, t = target.grid, ok = hits[chosen].ok;
+  g.lineCap = 'round';
+  for (const [good, colour] of [[0, '#ff4d4d'], [1, '#5dff8f']]) {
+    g.beginPath();
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const i = y * G + x; if (ok[i] !== good) continue;
+      if (x < G - 1 && t[i] !== t[i + 1]) { g.moveTo((x + 1) * s, y * s); g.lineTo((x + 1) * s, (y + 1) * s); }
+      if (y < G - 1 && t[i] !== t[i + G]) { g.moveTo(x * s, (y + 1) * s); g.lineTo((x + 1) * s, (y + 1) * s); }
+    }
+    g.strokeStyle = '#06182e'; g.lineWidth = 7; g.stroke();
+    g.strokeStyle = colour; g.lineWidth = 3.5; g.stroke();
   }
-  g.strokeStyle = '#ff7a5c'; g.lineWidth = 3; g.lineCap = 'round'; g.stroke();
 }
 let painting = 0;
 async function showView() {
@@ -473,14 +485,14 @@ function near(m) {
   return low * R < m.half * 1.4 ? `Around ${best.n}, ${best.c}` : `${(Math.round(low * R / 10) * 10).toLocaleString('en-US')} km from ${best.n}, ${best.c}`;
 }
 const coords = m => `${Math.abs(m.lat).toFixed(2)}° ${m.lat < 0 ? 'S' : 'N'}, ${Math.abs(m.lon).toFixed(2)}° ${m.lon < 0 ? 'W' : 'E'}`;
-const score = m => Math.round(m.score * 100);
+const score = m => `${Math.round(m.match * 100)}% lines up`;
 function choose(i) {
   chosen = i; const m = hits[i];
   [...$('hits').children].forEach((b, k) => b.setAttribute('aria-pressed', String(k === i)));
   $('place').textContent = near(m);
   const turn = Math.round(m.rot) % 360, wide = m.half < 50 ? (m.half * 2).toFixed(1) : (Math.round(m.half * 2 / 10) * 10).toLocaleString('en-US');
   const black = usedMap === 'land' ? (m.sign > 0 ? 'land' : 'water') : (m.sign > 0 ? 'light ground' : 'dark ground');
-  $('facts').textContent = `Score ${score(m)} of 100${m.kind ? `, ${m.kind === 'lake' ? 'a lake or lagoon' : 'an island'}` : ''}. Centred at ${coords(m)}, ${wide} km wide, ${turn ? `with the top facing ${turn}° clockwise from north` : 'north up'}. Black is ${black}.`;
+  $('facts').textContent = `${Math.round(m.match * 100)}% of the drawn line has a real shoreline beside it (green)${m.kind ? `, ${m.kind === 'lake' ? 'a lake or lagoon' : 'an island'}` : ''}. Centred at ${coords(m)}, ${wide} km wide, ${turn ? `with the top facing ${turn}° clockwise from north` : 'north up'}. Black is ${black}.`;
   const at = `${m.lat.toFixed(4)},${m.lon.toFixed(4)}`;
   $('gearth').href = `https://earth.google.com/web/@${at},0a,${Math.round(m.half * 3172)}d,35y,${turn}h,0t,0r`;
   $('gmaps').href = `https://www.google.com/maps/@${at},${Math.round(m.half * 2000)}m/data=!3m1!1e3`;
@@ -492,9 +504,12 @@ async function showHits() {
   const mine = job;
   hits.forEach((m, i) => {
     const b = document.createElement('button'), c = document.createElement('canvas'), s = document.createElement('span');
-    c.width = c.height = 180; s.textContent = `${score(m)} · ${near(m)}`;
+    c.width = c.height = 180; const n = document.createElement('b'); n.textContent = score(m); s.append(n, document.createElement('br'), near(m));
     b.append(c, s); b.onclick = () => choose(i); box.append(b);
   });
+  const top = hits[0].match;
+  $('verdict').hidden = top >= .75;
+  $('verdict').textContent = top < .75 ? 'No close match exists in the map data for this shape. These are the nearest ones.' : '';
   choose(0);
   for (let i = 0; i < hits.length; i++) {
     try { const put = await paint(box.children[i].firstChild, hits[i], false, usedMap); if (mine !== job) return; put(); } catch {}
@@ -502,7 +517,7 @@ async function showHits() {
 }
 
 // ---------- Searching ----------
-const ranges = { any: [10, 2400], xs: [.6, 5], s: [5, 50], m: [50, 300], l: [300, 2400] };
+const ranges = { any: [1.5, 2400], xs: [.6, 5], s: [5, 50], m: [50, 300], l: [300, 2400] };
 async function find() {
   const t = makeTarget();
   if (!t) { say('The drawing needs both black and white areas.'); return; }
@@ -511,7 +526,7 @@ async function find() {
   try { await loadMap(name); } catch { say('The map did not load. Reload the page to try again.'); return; }
   if (id !== job) return;
   target = t; usedMap = name; hits = []; painting++;
-  $('hits').textContent = ''; $('links').hidden = true; $('facts').textContent = '';
+  $('hits').textContent = ''; $('verdict').hidden = true; $('links').hidden = true; $('facts').textContent = '';
   $('place').textContent = 'Closest view on Earth';
   $('view').getContext('2d').clearRect(0, 0, 720, 720);
   const [minHalf, maxHalf] = ranges[$('size').value];
