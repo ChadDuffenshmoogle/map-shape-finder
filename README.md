@@ -17,14 +17,15 @@ Draw or upload a black-and-white picture and find the place on Earth that looks 
 | `team.js` | Shares the search between several workers and combines their answers |
 | `photo.js` | Turns an uploaded picture into a clean silhouette |
 | `shapes-0.json` to `shapes-5.json` | 629,764 island and lake outlines, every one at least about 1 km wide |
+| `shapes-6.json` | 87,198 islands that sit inside lakes, used for holes |
 | `places.json` | City names used to label results |
 | `tiles/` | Land, water and satellite map images |
 
 ## Limits
 
-- The match combines how much of the drawn line has a real shoreline beside it with how much of the area overlaps. Every separate piece of a drawing counts.
+- The match combines how much of the drawn line has a real shoreline beside it with how much of the area overlaps. Points, notches, tips and holes count for more than plain edges, and every separate piece counts.
 - Sharp shapes such as stars rarely exist in nature, so their best matches score low.
-- The first search downloads about 80 MB of outlines.
+- The first search downloads about 90 MB of outlines.
 - Islands and lakes under about 1 km wide are left out.
 - It matches coastlines, islands, lakes and ground brightness, not roads or buildings.
 
