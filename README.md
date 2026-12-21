@@ -13,21 +13,25 @@ Draw or upload a black-and-white picture and find the place on Earth that looks 
 | --- | --- |
 | `index.html` | The page: drawing, uploading and showing results |
 | `worker.js` | Runs the search and compares large stretches of coast |
-| `shapes.js` | Compares the drawing with single islands and lakes |
-| `shapes.json` | About 8,300 island and lake outlines, with positions checked |
+| `shapes.js` | Compares the drawing with single islands and lakes, and scores whole views |
+| `team.js` | Shares the search between several workers and combines their answers |
+| `photo.js` | Turns an uploaded picture into a clean silhouette |
+| `shapes-0.json` to `shapes-5.json` | 629,764 island and lake outlines, every one at least about 1 km wide |
 | `places.json` | City names used to label results |
 | `tiles/` | Land, water and satellite map images |
 
 ## Limits
 
-- The percentage is how much of the drawn line has a real shoreline right beside it (within 5.5% of the drawing's size).
+- The match combines how much of the drawn line has a real shoreline beside it with how much of the area overlaps. Every separate piece of a drawing counts.
 - Sharp shapes such as stars rarely exist in nature, so their best matches score low.
-- Some small islands can sit up to about 1 km off their real position.
+- The first search downloads about 80 MB of outlines.
+- Islands and lakes under about 1 km wide are left out.
 - It matches coastlines, islands, lakes and ground brightness, not roads or buildings.
 
 ## Credits
 
 - Close satellite views: [Sentinel-2 cloudless](https://s2maps.eu) by [EOX IT Services GmbH](https://eox.at) (contains modified Copernicus Sentinel data 2016 & 2017), CC BY 4.0, loaded live
 - Wide satellite views: NASA Blue Marble, from [threejs-earth](https://github.com/franky-adl/threejs-earth)
-- Coastlines and lakes: GSHHG (LGPL), from [basemap-data-hires](https://pypi.org/project/basemap-data-hires/), and [Natural Earth](https://www.naturalearthdata.com) (public domain)
-- Position checks: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL), from [geo-maps](https://github.com/simonepri/geo-maps)
+- Coasts and islands: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL), from [roaring-landmask](https://pypi.org/project/roaring-landmask/)
+- Lakes: [HydroLAKES](https://www.hydrosheds.org/products/hydrolakes) by Messager et al. 2016 (CC BY 4.0)
+- Place names: [Natural Earth](https://www.naturalearthdata.com) (public domain)
