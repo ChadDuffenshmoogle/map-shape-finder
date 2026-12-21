@@ -78,30 +78,59 @@ const rest = () => new Promise(r => setTimeout(r, 0));
 // Runs both searches: single islands and lakes, then whole regions of coast.
 async function search(job) {
   const { id } = job, say = v => postMessage({ type: 'progress', id, value: v });
-  let all = [];
-  if (job.map === 'land') { say(0); await rest();
-    all = distinct(searchShapes(job, v => say(v * .2)), 30, .7).map(({ line, ...c }) => {
-      const u = lineUp(job.grid, fillOutline(line, 256), 256);
-      // Drawings where white is the shape need no change: the line is the same.
-      return { ...c, ...u, rank: u.match };
-    });
-    await rest();
-  }
-  if (id !== current) return;
-  const minHalf = Math.max(job.map === 'land' ? 150 : 200, job.minHalf);
-  if (job.maxHalf > minHalf * 1.2) {
-    const regions = await searchRegions({ ...job, minHalf });
-    if (!regions) return;
-    for (const c of regions) {
-      const u = lineUp(job.grid, readPlace(job.map, c, 256), 256);
-      if (u.used >= u.match - .1) all.push({ ...c, ...u, rank: u.match });
-    }
-  }
-  const results = distinct(all, 12, .7).filter(c => c.rank > 0).map(c => ({
+  let poses = [], areas = [], best = null;
+  const finish = c => ({
     ...c, lat: c.lat / RAD, lon: ((c.lon / RAD + 540) % 360 + 360) % 360 - 180,
     rot: ((c.rot / RAD) % 360 + 360) % 360
-  }));
-  postMessage({ type: 'done', id, results });
+  });
+  // Tells the page whenever a new closest place turns up.
+  const offer = c => {
+    if (best && c.rank <= best.rank + .004) return;
+    best = c; postMessage({ type: 'leader', id, result: finish(c) });
+  };
+  const offerShape = ({ line: outline, ...c }) => {
+    if (best && (c.rank - c.match) / 1.6 + c.match / 2 < best.rank - .04) return;
+    const u = lineUp(job.grid, fillOutline(outline, 256), 256, line);
+    offer({ ...c, ...u, rank: u.match });
+  };
+  const offerRegion = c => {
+    let sign = c.sign || job.polarity;
+    if (!sign) {
+      const p = readPlace(job.map, { ...c, sign: 1 }, 256); let same = 0;
+      for (let i = 0; i < p.length; i++) same += p[i] === job.grid[i];
+      sign = same * 2 >= p.length ? 1 : -1;
+    }
+    const full = { ...c, sign }, u = lineUp(job.grid, readPlace(job.map, full, 256), 256, line);
+    if (u.used >= u.match - .1) offer({ ...full, ...u, rank: u.match });
+  };
+  say(0);
+  const steps = (job.map === 'land' ? job.parts.length : 0) + (job.regions ? 1 : 0); let done = 0;
+  if (job.map === 'land') for (const part of job.parts) {
+    // Each part is downloaded the first time it is needed, then kept.
+    catalogues[part] ||= fetch(`shapes-${part}.json`).then(r => {
+      if (!r.ok) throw new Error('part of the island and lake list did not load');
+      return r.json();
+    }).then(j => unpackShapes(j.data)).catch(err => { delete catalogues[part]; throw err; });
+    const cat = await catalogues[part];
+    await rest(); if (id !== current) return;
+    // The biggest pieces of the drawing each get a turn as the starting point.
+    const pieces = piecesOf(job.grid, 256).slice(0, 3);
+    for (let p = 0; p < pieces.length; p++) {
+      for (const c of searchShapes(job, pieces[p], cat, v => say((done + (p + v) / pieces.length) / steps), offerShape)) poses.push([c.lat, c.lon, c.half, c.rot, c.sign]);
+      await rest(); if (id !== current) return;
+    }
+    done++; say(done / steps);
+  }
+  const minHalf = Math.max(job.map === 'land' ? 150 : 200, job.minHalf);
+  if (job.regions && job.maxHalf > minHalf * 1.2) {
+    const regions = await searchRegions({ ...job, minHalf }, offerRegion, v => say((done + v) / steps));
+    if (!regions) return;
+    for (const c of regions) {
+      const u = lineUp(job.grid, readPlace(job.map, c, 256), 256, line);
+      areas.push({ ...c, ...u });
+    }
+  }
+  postMessage({ type: 'done', id, poses, regions: areas });
 }
 
 // Reads a view of the map as a grid of 0 and 1.
@@ -120,7 +149,7 @@ function readPlace(name, c, G) {
   return out;
 }
 
-async function searchRegions(job) {
+async function searchRegions(job, contender, say) {
   const { id, target, polarity, rotate, minHalf, maxHalf } = job;
   const levels = maps[job.map];
   const t64 = target, t32 = halve(t64, 64), t16 = halve(t32, 32);
@@ -193,13 +222,15 @@ async function searchRegions(job) {
       }
       if (performance.now() - lastRest > 120) {
         const part = (lat / RAD + 58) / 132 * work[si];
-        postMessage({ type: 'progress', id, value: .2 + (done + part) / total * .55 });
+        say((done + part) / total * .7);
         await rest(); lastRest = performance.now();
         if (id !== current) return;
       }
     }
     done += work[si];
-    found = found.concat(distinct(list, 60, .5));
+    const top = distinct(list, 60, .5);
+    top.slice(0, 3).forEach(contender);
+    found = found.concat(top);
   }
 
   // Step 2: nudge the best places until they stop improving.
@@ -256,28 +287,45 @@ async function searchRegions(job) {
     const out = [];
     for (let i = 0; i < list.length; i++) {
       out.push(improve(list[i], n, move));
+      if (n === 64) contender(out[i]);
       if (i % 4 === 3) {
-        postMessage({ type: 'progress', id, value: from + (to - from) * i / list.length });
+        say(from + (to - from) * i / list.length);
         await rest();
         if (id !== current) return null;
       }
     }
     return out;
   }
-  let list = await pass(distinct(found, 140, .5), 24, .12, .75, .87);
+  let list = await pass(distinct(found, 140, .5), 24, .12, .7, .85);
   if (!list) return;
-  list = await pass(distinct(list, 24, .7), 64, .04, .87, 1);
+  list = await pass(distinct(list, 24, .7), 64, .04, .85, 1);
   if (!list) return;
   return distinct(list, 12, .7).filter(c => c.score > 0);
 }
 
+let line = null, lineFor = null;
 onmessage = e => {
-  const m = e.data;
+  const m = e.data, fail = err => postMessage({ type: 'error', id: m.id, key: m.key, message: String(err && err.message || err) });
   if (m.type === 'map') maps[m.name] = shrinkSteps(m.data, m.w, m.h);
-  if (m.type === 'shapes') loadShapes(m.rows);
-  if (m.type === 'search') {
-    current = m.id;
-    search(m).catch(err => postMessage({ type: 'error', id: m.id, message: String(err && err.message || err) }));
-  }
+  if (m.type === 'search') { current = m.id; line = prepareLine(m.grid, 256); lineFor = m.id; search(m).catch(fail); }
   if (m.type === 'stop') current = -1;
+  if (m.type === 'judge' || m.type === 'scene') (async () => {
+    const mine = []; for (const c of Object.values(catalogues)) mine.push(await c);
+    if (m.type === 'judge') {
+      const n = m.views.length / 5, bytes = 30, cells = CELLS * CELLS / 8, bits = new Uint8Array(n * bytes), cover = new Uint8Array(n * cells);
+      if (lineFor === m.id) for (let i = 0; i < n; i++) for (const c of mine) judgeView(c, m.views.subarray(i * 5, i * 5 + 5), line, bits, i * bytes, cover, i * cells);
+      postMessage({ key: m.key, bits, bytes, marks: 240, cover, cells, about: line && { marks: line.marks, soft: line.soft, owner: line.owner, inks: line.inks, markOwner: line.markOwner, markCount: line.markCount, weights: line.weights } });
+    } else {
+      const shapes = [];
+      for (const c of mine) shapesIn(c, m.view, 2, 3, (i, t) => {
+        const p = new Float32Array(c.count[i] * 2);
+        for (let k = 0; k < c.count[i]; k++) {
+          const a = c.points[c.start[i] + k * 2] / 127.5 - 1, b = c.points[c.start[i] + k * 2 + 1] / 127.5 - 1;
+          p[k * 2] = (t[0] + a * t[1] + b * t[2]) / 2; p[k * 2 + 1] = (t[3] + a * t[4] + b * t[5]) / 2;
+        }
+        shapes.push({ k: c.island[i], h: c.half[i], p });
+      });
+      postMessage({ key: m.key, shapes });
+    }
+  })().catch(fail);
 };
