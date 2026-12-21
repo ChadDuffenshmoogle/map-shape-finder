@@ -254,7 +254,10 @@ function makeTarget() {
 async function pixels(url) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(url);
-  const im = await createImageBitmap(await r.blob()), c = document.createElement('canvas');
+  return unpack(await r.blob());
+}
+async function unpack(blob) {
+  const im = await createImageBitmap(blob), c = document.createElement('canvas');
   c.width = im.width; c.height = im.height;
   const g = c.getContext('2d', { willReadFrequently: true });
   g.drawImage(im, 0, 0); im.close();
@@ -339,13 +342,16 @@ async function paintLive(canvas, m) {
   };
 }
 
-const fine = {}; let fineIndex = null;
+// The fine map is cut into 10 degree squares, stored in 18 files of two columns each.
+const fine = {}, packs = {};
 function fineTile(k) {
   return fine[k] ||= (async () => {
-    fineIndex ||= fetch('tiles/fine/index.json').then(r => r.json());
-    const list = await fineIndex;
-    if (!list.coast.includes(k)) return list.land.includes(k) ? 1 : 0;
-    const p = await pixels(`tiles/fine/${k}.png`), out = new Uint8Array(4096 * 4096);
+    const n = k.split('-')[0] >> 1;
+    packs[n] ||= fetch(`tiles/coast-${n}.json`).then(r => { if (!r.ok) throw new Error('map'); return r.json(); }).catch(e => { delete packs[n]; throw e; });
+    const square = (await packs[n])[k];
+    if (!square) return 0;
+    if (square === 1) return 1;
+    const p = await unpack(new Blob([Uint8Array.from(atob(square), c => c.charCodeAt(0))], { type: 'image/png' })), out = new Uint8Array(4096 * 4096);
     for (let i = 0; i < out.length; i++) out[i] = p[i * 4] > 127 ? 1 : 0;
     return out;
   })().catch(e => { delete fine[k]; throw e; });
